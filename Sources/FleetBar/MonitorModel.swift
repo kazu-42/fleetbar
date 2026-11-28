@@ -1,0 +1,396 @@
+import AppKit
+import FleetBarCore
+import Observation
+import os
+import ServiceManagement
+
+/// The app's state on the main actor: the host workers, when each one runs
+/// next, and what the icon and the popover show.
+///
+/// Only `icon` changes while the popover is closed, and only when the
+/// symbol actually changes; the cards are published while it is open.
+@MainActor
+@Observable
+final class MonitorModel {
+    enum PauseReason: Hashable {
+        case displaysAsleep
+        case sessionInactive
+        case systemAsleep
+    }
+
+    private(set) var icon = MenuBarIcon.gauge(.empty)
+    private(set) var cards: [HostCard] = []
+    /// hosts.json could not be read or written.
+    private(set) var hostsError: String?
+    private(set) var openInterval: Int
+    private(set) var closedInterval: Int
+    private(set) var lowPowerMode: Bool
+    private(set) var sshAliases: [String] = []
+    private(set) var launchAtLoginEnabled = false
+    /// Registered, but waiting for approval in System Settings.
+    private(set) var launchAtLoginNeedsApproval = false
+    /// Why the last change of the setting failed.
+    private(set) var launchAtLoginMessage: String?
+
+    @ObservationIgnored private var workers: [HostWorker] = []
+    @ObservationIgnored private var popoverOpen = false
+    @ObservationIgnored private var pauseReasons: Set<PauseReason> = []
+    @ObservationIgnored private let store: HostStore
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let controlDirectory: URL?
+    @ObservationIgnored private var events: SystemEvents?
+    @ObservationIgnored private var watcher: DirectoryWatcher?
+    @ObservationIgnored private let logger = Logger(subsystem: "local.fleetbar.FleetBar", category: "monitor")
+
+    private enum Keys {
+        static let openInterval = "openInterval"
+        static let closedInterval = "closedInterval"
+    }
+
+    init(store: HostStore = HostStore(), defaults: UserDefaults = .standard) {
+        self.store = store
+        self.defaults = defaults
+        openInterval = RefreshPolicy.validated(
+            defaults.integer(forKey: Keys.openInterval),
+            choices: RefreshPolicy.openChoices,
+            fallback: RefreshPolicy.defaultOpenInterval
+        )
+        closedInterval = RefreshPolicy.validated(
+            defaults.integer(forKey: Keys.closedInterval),
+            choices: RefreshPolicy.closedChoices,
+            fallback: RefreshPolicy.defaultClosedInterval
+        )
+        lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
+        controlDirectory = CommandRunner.prepareControlDirectory()
+    }
+
+    /// Starts every host with one round now and begins watching the
+    /// system and hosts.json.
+    func start() {
+        events = SystemEvents(model: self)
+        do {
+            try FileManager.default.createDirectory(at: store.directory, withIntermediateDirectories: true)
+        } catch {
+            logger.error("Could not create \(self.store.directory.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+        }
+        // hosts.json is replaced by a rename (by the app or the CLI), which
+        // changes its directory; an editor that writes in place is caught
+        // when the popover opens.
+        watcher = DirectoryWatcher(directory: store.directory) { [weak self] in
+            self?.reloadHosts()
+        }
+        reloadHosts()
+    }
+
+    // MARK: - Events
+
+    func setPopoverOpen(_ open: Bool) {
+        guard open != popoverOpen else { return }
+        popoverOpen = open
+        logger.info("Popover \(open ? "opened" : "closed", privacy: .public)")
+        if open {
+            reloadHosts()
+            let aliases = SSHConfig.aliases()
+            if aliases != sshAliases { sshAliases = aliases }
+            refreshLaunchAtLogin()
+            publishCards()
+            // Fresh numbers right away instead of at the next tick.
+            workers.forEach(kick)
+        } else {
+            workers.forEach(scheduleNext)
+        }
+    }
+
+    func setPaused(_ reason: PauseReason, _ paused: Bool) {
+        let wasPaused = !pauseReasons.isEmpty
+        if paused {
+            pauseReasons.insert(reason)
+        } else {
+            pauseReasons.remove(reason)
+        }
+        let isPaused = !pauseReasons.isEmpty
+        guard isPaused != wasPaused else { return }
+        logger.info("\(isPaused ? "Paused" : "Resumed", privacy: .public) (\(String(describing: reason), privacy: .public))")
+        if isPaused {
+            for worker in workers {
+                worker.cancelTimer()
+            }
+        } else {
+            workers.forEach(kick)
+        }
+    }
+
+    func setLowPowerMode(_ enabled: Bool) {
+        guard enabled != lowPowerMode else { return }
+        lowPowerMode = enabled
+        workers.forEach(scheduleNext)
+    }
+
+    func setOpenInterval(_ seconds: Int) {
+        guard seconds != openInterval, RefreshPolicy.openChoices.contains(seconds) else { return }
+        openInterval = seconds
+        defaults.set(seconds, forKey: Keys.openInterval)
+        workers.forEach(scheduleNext)
+    }
+
+    func setClosedInterval(_ seconds: Int) {
+        guard seconds != closedInterval, RefreshPolicy.closedChoices.contains(seconds) else { return }
+        closedInterval = seconds
+        defaults.set(seconds, forKey: Keys.closedInterval)
+        workers.forEach(scheduleNext)
+    }
+
+    // MARK: - Pacing
+
+    private var context: RefreshContext {
+        RefreshContext(
+            popoverOpen: popoverOpen,
+            lowPowerMode: lowPowerMode,
+            paused: !pauseReasons.isEmpty,
+            openInterval: openInterval,
+            closedInterval: closedInterval
+        )
+    }
+
+    /// Starts a round now unless paused or one is already running; the
+    /// running round's result schedules the next one with the new context.
+    private func kick(_ worker: HostWorker) {
+        guard pauseReasons.isEmpty, !worker.inFlight else { return }
+        worker.trigger()
+    }
+
+    /// Arms the worker's next round, counted from the end of its last one,
+    /// so a changed interval neither restarts nor skips the wait.
+    private func scheduleNext(_ worker: HostWorker) {
+        worker.cancelTimer()
+        guard !worker.inFlight else { return }
+        guard let outcome = worker.lastOutcome, let lastFinished = worker.lastFinished else {
+            kick(worker)
+            return
+        }
+        guard let delay = RefreshPolicy.delay(
+            after: outcome,
+            previous: worker.previousOutcome,
+            consecutiveFailures: worker.consecutiveFailures,
+            context: context
+        ) else {
+            return
+        }
+        let remaining = delay - (ContinuousClock.now - lastFinished).seconds
+        guard remaining > 0 else {
+            kick(worker)
+            return
+        }
+        let tolerance = RefreshPolicy.tolerance(for: delay, popoverOpen: popoverOpen)
+        worker.timer = Task { [weak self, weak worker] in
+            try? await Task.sleep(for: .seconds(remaining), tolerance: .seconds(tolerance))
+            guard !Task.isCancelled, let self, let worker else { return }
+            self.kick(worker)
+        }
+    }
+
+    private func finish(_ workerID: UUID, _ result: RoundResult) {
+        // A worker removed while its round ran is gone; drop the result.
+        guard let worker = workers.first(where: { $0.id == workerID }) else { return }
+        let failuresBefore = worker.consecutiveFailures
+        worker.record(result)
+        // Debug level costs nothing unless streamed: `log stream --level debug
+        // --predicate 'subsystem == "local.fleetbar.FleetBar"'` shows the pace.
+        logger.debug("Round \(String(describing: result.outcome), privacy: .public) for \(worker.host.name, privacy: .public), failures \(worker.consecutiveFailures), popover \(self.popoverOpen ? "open" : "closed", privacy: .public)")
+        if worker.consecutiveFailures == MenuBarIcon.warningThreshold {
+            logger.notice("\(worker.host.name, privacy: .public) is not answering")
+        } else if failuresBefore >= MenuBarIcon.warningThreshold, worker.consecutiveFailures == 0 {
+            logger.notice("\(worker.host.name, privacy: .public) is answering again")
+        }
+        updateIcon()
+        if popoverOpen {
+            publishCard(of: worker)
+        }
+        scheduleNext(worker)
+    }
+
+    // MARK: - Hosts
+
+    /// Rereads hosts.json and starts or stops workers to match it. While
+    /// the file cannot be read the running workers carry on and the error
+    /// shows in the popover and as the warning icon.
+    func reloadHosts() {
+        do {
+            let hosts = try store.load()
+            setHostsError(nil)
+            apply(hosts)
+        } catch {
+            setHostsError(describeHostsError(error))
+            logger.error("Could not read hosts.json: \(self.hostsError ?? "", privacy: .public)")
+        }
+        updateIcon()
+    }
+
+    func addHost(alias: String) {
+        edit { hosts in
+            guard !hosts.contains(where: { $0.ssh == alias }) else { return hosts }
+            return try HostList.adding(HostEntry(name: HostList.unusedName(alias, in: hosts), ssh: alias), to: hosts)
+        }
+    }
+
+    func addThisMac() {
+        edit { hosts in
+            guard !hosts.contains(where: \.isLocal) else { return hosts }
+            return try HostList.adding(HostEntry(name: HostList.unusedName(HostEntry.thisMac.name, in: hosts)), to: hosts)
+        }
+    }
+
+    func removeHost(named name: String) {
+        edit { hosts in
+            try HostList.removing(named: name, from: hosts)
+        }
+    }
+
+    /// Aliases from ~/.ssh/config that no card monitors yet.
+    var addableAliases: [String] {
+        let monitored = Set(cards.compactMap(\.host.ssh))
+        return sshAliases.filter { !monitored.contains($0) }
+    }
+
+    var canAddThisMac: Bool {
+        !cards.contains { $0.host.isLocal }
+    }
+
+    func openHostsFile() {
+        do {
+            try store.createIfMissing()
+        } catch {
+            setHostsError(describeHostsError(error))
+            return
+        }
+        if !NSWorkspace.shared.open(store.url) {
+            // No app claims .json files here.
+            NSWorkspace.shared.open(
+                [store.url],
+                withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"),
+                configuration: NSWorkspace.OpenConfiguration()
+            )
+        }
+    }
+
+    /// Applies `change` to the list on disk (the CLI may have changed it
+    /// since the app read it) and saves the result. Nothing is written
+    /// while the file cannot be read, so a broken file is never replaced.
+    private func edit(_ change: ([HostEntry]) throws -> [HostEntry]) {
+        do {
+            let hosts = try change(store.load())
+            try store.save(hosts)
+            setHostsError(nil)
+            apply(hosts)
+        } catch {
+            setHostsError(describeHostsError(error))
+        }
+        updateIcon()
+    }
+
+    private func apply(_ hosts: [HostEntry]) {
+        guard hosts != workers.map(\.host) else { return }
+        let next = hosts.map { host in
+            workers.first { $0.host == host } ?? makeWorker(for: host)
+        }
+        for worker in workers where !next.contains(where: { $0 === worker }) {
+            worker.stop()
+        }
+        workers = next
+        for worker in workers where worker.lastOutcome == nil {
+            kick(worker)
+        }
+        publishCards()
+    }
+
+    private func makeWorker(for host: HostEntry) -> HostWorker {
+        HostWorker(host: host, controlDirectory: controlDirectory) { [weak self] id, result in
+            await self?.finish(id, result)
+        }
+    }
+
+    private func setHostsError(_ message: String?) {
+        if hostsError != message { hostsError = message }
+    }
+
+    // MARK: - Publishing
+
+    private func updateIcon() {
+        let next = MenuBarIcon.state(for: workers.map(\.iconInput), configurationError: hostsError != nil)
+        if next != icon { icon = next }
+    }
+
+    private func publishCards() {
+        guard popoverOpen else { return }
+        let next = workers.map(\.card)
+        if next != cards { cards = next }
+    }
+
+    /// The popover's content appeared. Publishes the latest cards even if
+    /// the window's notifications never said it opened, so the popover
+    /// cannot come up empty; pacing still follows the window's state.
+    func popoverContentAppeared() {
+        let next = workers.map(\.card)
+        if next != cards { cards = next }
+    }
+
+    private func publishCard(of worker: HostWorker) {
+        guard let index = cards.firstIndex(where: { $0.id == worker.host.name }) else {
+            publishCards()
+            return
+        }
+        let card = worker.card
+        if cards[index] != card { cards[index] = card }
+    }
+
+    // MARK: - Launch at login
+
+    /// SMAppService registers whatever binary asks, even one outside an app
+    /// bundle, so a bare `swift run` binary is refused here instead.
+    private var isAppBundle: Bool {
+        Bundle.main.bundleIdentifier != nil && Bundle.main.bundleURL.pathExtension == "app"
+    }
+
+    func refreshLaunchAtLogin() {
+        guard isAppBundle else { return }
+        let status = SMAppService.mainApp.status
+        let enabled = status == .enabled || status == .requiresApproval
+        if enabled != launchAtLoginEnabled { launchAtLoginEnabled = enabled }
+        let needsApproval = status == .requiresApproval
+        if needsApproval != launchAtLoginNeedsApproval { launchAtLoginNeedsApproval = needsApproval }
+    }
+
+    func openLoginItemsSettings() {
+        SMAppService.openSystemSettingsLoginItems()
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        guard isAppBundle else {
+            setLaunchAtLoginMessage("ログイン時起動は FleetBar.app から起動したときだけ設定できます（scripts/make-app.sh で作成し、open build/FleetBar.app で起動）。")
+            return
+        }
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            setLaunchAtLoginMessage(nil)
+        } catch {
+            logger.error("Launch at login: \(error.localizedDescription, privacy: .public)")
+            setLaunchAtLoginMessage("ログイン時起動を変更できませんでした: \(error.localizedDescription)")
+        }
+        refreshLaunchAtLogin()
+    }
+
+    private func setLaunchAtLoginMessage(_ message: String?) {
+        if launchAtLoginMessage != message { launchAtLoginMessage = message }
+    }
+}
+
+extension Duration {
+    var seconds: Double {
+        let (seconds, attoseconds) = components
+        return Double(seconds) + Double(attoseconds) / 1e18
+    }
+}

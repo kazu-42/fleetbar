@@ -1,0 +1,110 @@
+import Foundation
+import FleetBarCore
+
+/// What one host card shows. Published to the popover only while it is
+/// open, so nothing is laid out or drawn for a closed popover.
+struct HostCard: Identifiable, Equatable {
+    var host: HostEntry
+    var reading: HostReading?
+    /// CPU percent of the last rounds, oldest first.
+    var cpuHistory: [Double]
+    var consecutiveFailures: Int
+    /// When the last round ended, whatever came of it.
+    var lastAttempt: Date?
+
+    var id: String { host.name }
+}
+
+/// One host's sampling loop and its pacing state. The loop itself runs off
+/// the main actor and owns the sampler; this object only starts rounds
+/// and keeps what they returned.
+@MainActor
+final class HostWorker {
+    static let historyLength = 40
+
+    let id: UUID
+    let host: HostEntry
+    private let triggers: AsyncStream<Void>.Continuation
+    private let loop: Task<Void, Never>
+
+    /// The sleeping task that starts the next round.
+    var timer: Task<Void, Never>?
+    private(set) var inFlight = false
+    private(set) var lastFinished: ContinuousClock.Instant?
+    private(set) var lastOutcome: RoundOutcome?
+    private(set) var previousOutcome: RoundOutcome?
+    private(set) var consecutiveFailures = 0
+    private(set) var reading: HostReading?
+    private(set) var cpuHistory: [Double] = []
+    private(set) var lastAttempt: Date?
+
+    init(host: HostEntry, controlDirectory: URL?, deliver: @escaping @Sendable (UUID, RoundResult) async -> Void) {
+        let id = UUID()
+        self.id = id
+        self.host = host
+        let runner = CommandRunner.runner(for: host, controlDirectory: controlDirectory)
+        // One pending trigger is enough: a trigger that arrives while a
+        // round runs must not queue a second round behind it.
+        let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        triggers = continuation
+        loop = Task.detached(priority: .utility) {
+            await runHostLoop(runner: runner, triggers: stream) { result in
+                await deliver(id, result)
+            }
+        }
+    }
+
+    /// Starts a round now. The caller checks `inFlight` first.
+    func trigger() {
+        cancelTimer()
+        inFlight = true
+        triggers.yield()
+    }
+
+    func cancelTimer() {
+        timer?.cancel()
+        timer = nil
+    }
+
+    func stop() {
+        cancelTimer()
+        triggers.finish()
+        loop.cancel()
+    }
+
+    func record(_ result: RoundResult) {
+        inFlight = false
+        lastFinished = .now
+        lastAttempt = Date()
+        previousOutcome = lastOutcome
+        lastOutcome = result.outcome
+        switch result {
+        case let .reading(reading):
+            consecutiveFailures = 0
+            self.reading = reading
+            cpuHistory.append(reading.cpuPercent)
+            if cpuHistory.count > Self.historyLength {
+                cpuHistory.removeFirst(cpuHistory.count - Self.historyLength)
+            }
+        case .baseline:
+            // The host answered; the rates follow in the quick retry.
+            consecutiveFailures = 0
+        case .empty:
+            consecutiveFailures += 1
+        }
+    }
+
+    var card: HostCard {
+        HostCard(
+            host: host,
+            reading: reading,
+            cpuHistory: cpuHistory,
+            consecutiveFailures: consecutiveFailures,
+            lastAttempt: lastAttempt
+        )
+    }
+
+    var iconInput: MenuBarIcon.HostInput {
+        MenuBarIcon.HostInput(cpuPercent: reading?.cpuPercent, consecutiveFailures: consecutiveFailures)
+    }
+}

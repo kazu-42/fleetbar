@@ -1,0 +1,39 @@
+import Foundation
+import FleetBarCore
+
+/// The agent-facing commands. Output is plain text or JSON on stdout,
+/// errors go to stderr, and the exit status says whether it worked.
+enum CLI {
+    static func run(_ command: CLICommand) async -> Int32 {
+        let store = HostStore()
+        do {
+            switch command {
+            case .help:
+                print(CLICommand.usage)
+            case .listHosts:
+                for host in try store.load() {
+                    print("\(host.name)\t\(host.ssh.map { "ssh:\($0)" } ?? "local")")
+                }
+            case let .addHost(host):
+                let hosts = try store.load()
+                let existed = hosts.contains { $0.name == host.name }
+                try store.save(HostList.adding(host, to: hosts))
+                print("\(existed ? "Updated" : "Added") \(host.name) (ssh:\(host.ssh ?? "")) in \(store.url.path)")
+            case let .removeHost(name):
+                try store.save(HostList.removing(named: name, from: store.load()))
+                print("Removed \(name) from \(store.url.path)")
+            case .json:
+                let hosts = try store.load()
+                let controlDirectory = CommandRunner.prepareControlDirectory()
+                let summaries = await HostSummary.sample(hosts) { host in
+                    CommandRunner.runner(for: host, controlDirectory: controlDirectory)
+                }
+                FileHandle.standardOutput.write(try HostSummary.encode(summaries))
+            }
+            return 0
+        } catch {
+            FileHandle.standardError.write(Data("FleetBar: \(store.url.path): \(describeHostsError(error))\n".utf8))
+            return 1
+        }
+    }
+}

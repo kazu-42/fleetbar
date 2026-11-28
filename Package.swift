@@ -7,6 +7,9 @@ let package = Package(
     platforms: [
         .macOS(.v14),
     ],
+    products: [
+        .executable(name: "FleetBar", targets: ["FleetBar"]),
+    ],
     dependencies: [
         .package(path: "Vendor/Rayon/Foundation/MachineStatus"),
     ],
@@ -16,6 +19,10 @@ let package = Package(
             dependencies: [
                 .product(name: "MachineStatus", package: "MachineStatus"),
             ]
+        ),
+        .executableTarget(
+            name: "FleetBar",
+            dependencies: ["FleetBarCore"]
         ),
         .testTarget(
             name: "FleetBarCoreTests",
