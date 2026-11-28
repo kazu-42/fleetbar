@@ -1,0 +1,34 @@
+import FleetBarCore
+import Testing
+
+@Suite struct CLICommandTests {
+    @Test func noFlagsStartTheApp() {
+        #expect(CLICommand.parse([]) == .app)
+        // Launch Services and Xcode add single-dash flags of their own.
+        #expect(CLICommand.parse(["-psn_0_12345"]) == .app)
+        #expect(CLICommand.parse(["-NSDocumentRevisionsDebugMode", "YES"]) == .app)
+    }
+
+    @Test func commands() {
+        #expect(CLICommand.parse(["--json"]) == .command(.json))
+        #expect(CLICommand.parse(["--list-hosts"]) == .command(.listHosts))
+        #expect(CLICommand.parse(["--help"]) == .command(.help))
+        #expect(CLICommand.parse(["-h"]) == .command(.help))
+        #expect(CLICommand.parse(["--remove-host", "Build VM"]) == .command(.removeHost("Build VM")))
+        #expect(CLICommand.parse(["--remove-host=Build VM"]) == .command(.removeHost("Build VM")))
+        let added = HostEntry(name: "Build VM", ssh: "build-vm")
+        #expect(CLICommand.parse(["--add-host", "Build VM=build-vm"]) == .command(.addHost(added)))
+        #expect(CLICommand.parse(["--add-host=Build VM=build-vm"]) == .command(.addHost(added)))
+    }
+
+    @Test(arguments: [
+        ["--bogus"], ["--json", "extra"], ["--json=1"], ["--add-host"], ["--add-host", "no-equals"],
+        ["--add-host", "x=-oProxyCommand=evil"], ["--remove-host"], ["--list-hosts", "--json"],
+    ])
+    func mistakesAreReportedNotIgnored(arguments: [String]) {
+        guard case .invalid = CLICommand.parse(arguments) else {
+            Issue.record("\(arguments) should be invalid")
+            return
+        }
+    }
+}
