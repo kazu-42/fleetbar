@@ -1,0 +1,3 @@
+[submodule "Vendor/Rayon"]
+	path = Vendor/Rayon
+	url = https://github.com/mizorewww/Rayon.git
