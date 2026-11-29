@@ -32,7 +32,15 @@ struct DetailWindowContent: View {
     @State private var range: HistoryRange = .fiveMinutes
 
     var body: some View {
-        Group {
+        // One container, never a Group: a Group hands its modifiers to each
+        // of its children, so the window's observer below would belong to
+        // whichever of them shows. What shows depends on what the observer
+        // reports (the window becomes visible, the detail arrives, the pane
+        // replaces "loading"), so every report would remove the observer
+        // that made it and add a new one, which reports again: the layout
+        // never settles and the app hangs. Here the observer lives as long
+        // as the window.
+        ZStack {
             if let detail = model.details[hostName] {
                 HostDetailView(detail: detail, module: $module, range: $range)
             } else if model.cards.contains(where: { $0.host.name == hostName }) || model.isMonitored(hostName) {

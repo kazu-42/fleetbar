@@ -24,6 +24,11 @@ let package = Package(
             name: "FleetBar",
             dependencies: ["FleetBarCore"]
         ),
+        // The app's views, which need a window and the main thread.
+        .testTarget(
+            name: "FleetBarTests",
+            dependencies: ["FleetBar", "FleetBarCore"]
+        ),
         .testTarget(
             name: "FleetBarCoreTests",
             dependencies: [
