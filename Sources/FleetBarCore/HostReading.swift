@@ -25,10 +25,23 @@ public struct HostReading: Sendable, Equatable {
     /// Summed over physical interfaces; nil when the round read no network.
     public var receiveBytesPerSecond: Int?
     public var transmitBytesPerSecond: Int?
-    /// The busiest processes by CPU, at most three.
+    /// The busiest processes by CPU, at most three, for the card.
     public var topProcesses: [ProcessUsage]
     /// When the round finished.
     public var date: Date
+
+    // The detail window's figures; empty where a platform has none.
+    public var cpuBreakdown: CPUBreakdown?
+    /// Busy percent of each logical CPU.
+    public var coreUsage: [Double]
+    public var memoryBreakdown: MemoryBreakdown?
+    /// Every interface, physical or not.
+    public var interfaces: [InterfaceTraffic]
+    /// Only in rounds that asked for processes.
+    public var processTable: ProcessTable?
+    /// Only in rounds of an open detail window (and NVIDIA servers, which
+    /// MachineStatus asks every round).
+    public var gpus: [GPUReading]
 
     public init(
         hostname: String,
@@ -48,7 +61,13 @@ public struct HostReading: Sendable, Equatable {
         receiveBytesPerSecond: Int?,
         transmitBytesPerSecond: Int?,
         topProcesses: [ProcessUsage],
-        date: Date
+        date: Date,
+        cpuBreakdown: CPUBreakdown? = nil,
+        coreUsage: [Double] = [],
+        memoryBreakdown: MemoryBreakdown? = nil,
+        interfaces: [InterfaceTraffic] = [],
+        processTable: ProcessTable? = nil,
+        gpus: [GPUReading] = []
     ) {
         self.hostname = hostname
         self.release = release
@@ -68,6 +87,12 @@ public struct HostReading: Sendable, Equatable {
         self.transmitBytesPerSecond = transmitBytesPerSecond
         self.topProcesses = topProcesses
         self.date = date
+        self.cpuBreakdown = cpuBreakdown
+        self.coreUsage = coreUsage
+        self.memoryBreakdown = memoryBreakdown
+        self.interfaces = interfaces
+        self.processTable = processTable
+        self.gpus = gpus
     }
 
     /// From one round of MachineStatus, which keeps memory in kB and the
@@ -75,6 +100,9 @@ public struct HostReading: Sendable, Equatable {
     public init(status: ServerStatus, kernel: String?, cores: Int?, date: Date) {
         let memoryTotal = status.memory.memTotal * 1024
         let network = NetworkFilter.totals(status.network.elements)
+        let isLinux = kernel == "Linux"
+        let summary = status.processor.summary
+        let processes = status.processes.byCPU.map(ProcessUsage.init)
         self.init(
             hostname: status.system.hostname,
             release: status.system.releaseName,
@@ -92,9 +120,46 @@ public struct HostReading: Sendable, Equatable {
             disks: DiskFilter.disks(status.fileSystem.elements),
             receiveBytesPerSecond: network?.receive,
             transmitBytesPerSecond: network?.transmit,
-            topProcesses: status.processes.byCPU.prefix(3).map(ProcessUsage.init),
-            date: date
+            topProcesses: Array(processes.prefix(3)),
+            date: date,
+            cpuBreakdown: CPUBreakdown(
+                user: Double(summary.sumUser),
+                system: Double(summary.sumSystem),
+                ioWait: isLinux ? Double(summary.sumIOWait) : nil,
+                nice: isLinux ? Double(summary.sumNice) : nil
+            ),
+            coreUsage: status.processor.cores.map { Double($0.sumUsed) },
+            memoryBreakdown: Self.memoryBreakdown(status.memory, isLinux: isLinux),
+            interfaces: status.network.elements.map {
+                InterfaceTraffic(device: $0.device, receive: $0.rxBytesPerSec, transmit: $0.txBytesPerSec, isPhysical: NetworkFilter.isPhysical($0.device))
+            },
+            processTable: processes.isEmpty ? nil : ProcessTable(
+                byCPU: processes,
+                byMemory: status.processes.byMemory.map(ProcessUsage.init),
+                date: date,
+                allUsers: true
+            ),
+            gpus: status.graphics?.units.map(GPUReading.init) ?? []
         )
+    }
+
+    /// MachineStatus keeps kB. Linux reports buffers, cache and
+    /// MemAvailable; a Mac over SSH what vm_stat gives (cached, free).
+    static func memoryBreakdown(_ memory: ServerStatus.MemoryInfo, isLinux: Bool) -> MemoryBreakdown? {
+        guard memory.memTotal > 0 else { return nil }
+        let total = memory.memTotal * 1024
+        var parts = [MemoryBreakdown.Part(kind: .used, bytes: memory.phyUsed * total)]
+        if isLinux {
+            parts.append(.init(kind: .buffers, bytes: memory.memBuffers * 1024))
+            parts.append(.init(kind: .cached, bytes: memory.memCached * 1024))
+            if let available = memory.memAvailable {
+                parts.append(.init(kind: .available, bytes: available * 1024))
+            }
+        } else {
+            parts.append(.init(kind: .cached, bytes: memory.memCached * 1024))
+        }
+        parts.append(.init(kind: .free, bytes: memory.memFree * 1024))
+        return MemoryBreakdown(parts: parts)
     }
 
     /// Load over logical CPUs: above 1 means work is waiting.
@@ -115,22 +180,64 @@ public struct HostReading: Sendable, Equatable {
 
 public struct ProcessUsage: Sendable, Equatable, Identifiable {
     public var pid: Int
+    /// A name a person can recognise (see `ProcessName`).
     public var command: String
     public var user: String
     /// Share of one core, so it can pass 100 on a multi-core machine.
     public var cpuPercent: Double
+    /// Resident memory (RSS).
+    public var residentBytes: Double?
+    /// Share of physical memory, as ps reports it.
+    public var memoryPercent: Double?
+    /// The full command line, where it was read.
+    public var commandLine: String?
+    /// Seconds since the process started.
+    public var elapsedSeconds: Double?
 
     public var id: Int { pid }
 
-    public init(pid: Int, command: String, user: String, cpuPercent: Double) {
+    public init(
+        pid: Int,
+        command: String,
+        user: String,
+        cpuPercent: Double,
+        residentBytes: Double? = nil,
+        memoryPercent: Double? = nil,
+        commandLine: String? = nil,
+        elapsedSeconds: Double? = nil
+    ) {
         self.pid = pid
         self.command = command
         self.user = user
         self.cpuPercent = cpuPercent
+        self.residentBytes = residentBytes
+        self.memoryPercent = memoryPercent
+        self.commandLine = commandLine
+        self.elapsedSeconds = elapsedSeconds
     }
 
     init(_ process: ServerStatus.TopProcess) {
-        self.init(pid: process.pid, command: process.command, user: process.user, cpuPercent: process.cpuPercent ?? 0)
+        self.init(
+            pid: process.pid,
+            command: process.command,
+            user: process.user,
+            cpuPercent: process.cpuPercent ?? 0,
+            residentBytes: process.residentKB.map { $0 * 1024 },
+            memoryPercent: process.memoryPercent
+        )
+    }
+}
+
+extension GPUReading {
+    /// An NVIDIA card as MachineStatus reads nvidia-smi (memory in MiB).
+    init(_ unit: ServerStatus.SingleGraphicsInfo) {
+        self.init(
+            name: unit.name,
+            vendor: .nvidia,
+            deviceUtilization: Double(unit.utilization.gpu_util),
+            memoryUsedBytes: Double(unit.memory.used) * 1_048_576,
+            memoryLimitBytes: Double(unit.memory.total) * 1_048_576
+        )
     }
 }
 

@@ -17,6 +17,19 @@ public protocol LocalSource: AnyObject {
     /// clock rates are taken over.
     func now() -> Double
     func sleep(seconds: Double) async
+    /// The tick counters of each logical CPU.
+    func coreTicks() -> [CPUTicks]
+    func gpus() -> [GPUReading]
+    /// `ps` output listing every user's processes, or nil when it could not
+    /// run. The only process This Mac's sampler ever starts, and only for
+    /// an open detail window.
+    func listAllProcesses() async -> String?
+}
+
+public extension LocalSource {
+    func coreTicks() -> [CPUTicks] { [] }
+    func gpus() -> [GPUReading] { [] }
+    func listAllProcesses() async -> String? { nil }
 }
 
 /// This Mac's kernel through Mach host statistics, sysctl, getifaddrs,
@@ -94,8 +107,69 @@ public final class LiveLocalSource: LocalSource {
             totalBytes: Self.memorySize,
             usedBytes: min(used, Self.memorySize),
             swapTotalBytes: hasSwap ? swap.xsu_total : 0,
-            swapUsedBytes: hasSwap ? swap.xsu_used : 0
+            swapUsedBytes: hasSwap ? swap.xsu_used : 0,
+            breakdown: Self.breakdown(stats)
         )
+    }
+
+    /// Activity Monitor's parts: App Memory, Wired, Compressed (and the tag
+    /// storage of a Mac with memory tagging), Cached Files (file-backed and
+    /// purgeable pages), free pages as vm_stat counts them, and the
+    /// pressure level.
+    private static func breakdown(_ stats: vm_statistics64_data_t) -> MemoryBreakdown {
+        let page = Double(pageSize)
+        let internalPages = Double(stats.internal_page_count)
+        let purgeable = Double(stats.purgeable_count)
+        var parts: [MemoryBreakdown.Part] = [
+            .init(kind: .app, bytes: max(0, internalPages - purgeable) * page),
+            .init(kind: .wired, bytes: Double(stats.wire_count) * page),
+            .init(kind: .compressed, bytes: Double(stats.compressor_page_count) * page),
+        ]
+        if stats.total_tag_storage_pages > 0 {
+            parts.append(.init(kind: .tagStorage, bytes: Double(stats.total_tag_storage_pages) * page))
+        }
+        parts.append(.init(kind: .cached, bytes: (Double(stats.external_page_count) + purgeable) * page))
+        parts.append(.init(kind: .free, bytes: max(0, Double(stats.free_count) - Double(stats.speculative_count)) * page))
+        var level: Int32 = 0
+        let pressure = sysctlValue("kern.memorystatus_vm_pressure_level", &level) ? MemoryPressure(rawValue: Int(level)) : nil
+        return MemoryBreakdown(parts: parts, pressure: pressure)
+    }
+
+    public func coreTicks() -> [CPUTicks] {
+        var count: natural_t = 0
+        var info: processor_info_array_t?
+        var infoCount: mach_msg_type_number_t = 0
+        guard host_processor_info(Self.host, PROCESSOR_CPU_LOAD_INFO, &count, &info, &infoCount) == KERN_SUCCESS,
+              let info
+        else {
+            return []
+        }
+        // The kernel hands out a copy in this task's memory.
+        defer {
+            vm_deallocate(mach_task_self_, vm_address_t(UInt(bitPattern: info)), vm_size_t(Int(infoCount) * MemoryLayout<integer_t>.stride))
+        }
+        let states = Int(CPU_STATE_MAX)
+        return (0 ..< Int(count)).map { cpu in
+            func ticks(_ state: Int32) -> UInt32 {
+                UInt32(bitPattern: info[cpu * states + Int(state)])
+            }
+            return CPUTicks(user: ticks(CPU_STATE_USER), system: ticks(CPU_STATE_SYSTEM), idle: ticks(CPU_STATE_IDLE), nice: ticks(CPU_STATE_NICE))
+        }
+    }
+
+    public func gpus() -> [GPUReading] {
+        AppleGPU.current()
+    }
+
+    /// Every user's processes, which only setuid-root ps can see. Its
+    /// command lines are not cut when the output is not a terminal.
+    public func listAllProcesses() async -> String? {
+        let output = await ProcessRunner.run(
+            "/bin/ps",
+            arguments: ["-Ao", "pid,user,pcpu,pmem,rss,etime,command", "-r"],
+            timeout: CommandRunner.timeout
+        )
+        return output.isEmpty ? nil : output
     }
 
     public func interfaceCounters() -> [String: InterfaceCounters] {
@@ -174,7 +248,7 @@ public final class LiveLocalSource: LocalSource {
         var times = ProcessTimes(minimumCapacity: Int(filled) / MemoryLayout<pid_t>.stride)
         for pid in pids.prefix(Int(filled) / MemoryLayout<pid_t>.stride) where pid > 0 {
             if proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &info, size) == size {
-                times[pid] = info.pti_total_user &+ info.pti_total_system
+                times[pid] = ProcessSample(cpuTime: info.pti_total_user &+ info.pti_total_system, residentBytes: info.pti_resident_size)
             }
         }
         return times

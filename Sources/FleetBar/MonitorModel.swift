@@ -192,7 +192,8 @@ final class MonitorModel {
         }
     }
 
-    private func finish(_ workerID: UUID, _ result: RoundResult) {
+    private func finish(_ workerID: UUID, _ report: RoundReport) {
+        let result = report.result
         // A worker removed while its round ran is gone; drop the result.
         guard let worker = workers.first(where: { $0.id == workerID }) else { return }
         let failuresBefore = worker.consecutiveFailures

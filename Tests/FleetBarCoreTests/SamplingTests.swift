@@ -4,11 +4,17 @@ import MachineStatus
 import Testing
 
 /// A Linux server that answers the monitor script with canned /proc
-/// readings, two seconds apart by its own clock.
-private actor FakeLinuxServer {
+/// readings, two seconds apart by its own clock, and FleetBar's probe
+/// with `probeOutput` when the command carries it.
+actor FakeLinuxServer {
     private var rounds = 0
     private(set) var commands: [String] = []
     var down = false
+    var probeOutput = ""
+
+    init(probeOutput: String = "") {
+        self.probeOutput = probeOutput
+    }
 
     func setDown(_ value: Bool) {
         down = value
@@ -20,7 +26,8 @@ private actor FakeLinuxServer {
         if command.contains("nvidia-smi") { return "no nvidia-smi\n" }
         guard command.contains("RAYON_KERNEL") else { return "" }
         defer { rounds += 1 }
-        return Self.output(round: rounds % 2)
+        let monitor = Self.output(round: rounds % 2) + "\n"
+        return command.contains("<<<FLEETBAR-PROBE>>>") ? monitor + "<<<FLEETBAR-PROBE>>>\n" + probeOutput : monitor
     }
 
     private static func output(round: Int) -> String {

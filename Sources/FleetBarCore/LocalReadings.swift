@@ -29,6 +29,17 @@ public struct CPUTicks: Sendable, Equatable {
         guard total > 0 else { return nil }
         return min(100, busy / total * 100)
     }
+
+    /// User, system and nice time since `earlier`, each in percent of all
+    /// ticks; nil when no tick passed.
+    public func breakdown(since earlier: CPUTicks) -> CPUBreakdown? {
+        let user = Double(user &- earlier.user)
+        let system = Double(system &- earlier.system)
+        let nice = Double(nice &- earlier.nice)
+        let total = user + system + nice + Double(idle &- earlier.idle)
+        guard total > 0 else { return nil }
+        return CPUBreakdown(user: user / total * 100, system: system / total * 100, nice: nice / total * 100)
+    }
 }
 
 /// Physical memory and swap, in bytes.
@@ -40,12 +51,16 @@ public struct MemoryReading: Sendable, Equatable {
     /// `vm.swapusage`.
     public var swapTotalBytes: UInt64
     public var swapUsedBytes: UInt64
+    /// App, wired, compressed, tag storage, cached and free memory, and the
+    /// pressure, for the detail window.
+    public var breakdown: MemoryBreakdown?
 
-    public init(totalBytes: UInt64, usedBytes: UInt64, swapTotalBytes: UInt64, swapUsedBytes: UInt64) {
+    public init(totalBytes: UInt64, usedBytes: UInt64, swapTotalBytes: UInt64, swapUsedBytes: UInt64, breakdown: MemoryBreakdown? = nil) {
         self.totalBytes = totalBytes
         self.usedBytes = usedBytes
         self.swapTotalBytes = swapTotalBytes
         self.swapUsedBytes = swapUsedBytes
+        self.breakdown = breakdown
     }
 
     /// Activity Monitor's "Memory Used" from `HOST_VM_INFO64` page counts:
@@ -164,9 +179,21 @@ public struct SystemReading: Sendable, Equatable {
     }
 }
 
-/// Accumulated CPU time (user + system) per pid, in Mach absolute time
-/// units, as `proc_pidinfo(PROC_PIDTASKINFO)` reports it.
-public typealias ProcessTimes = [Int32: UInt64]
+/// One process as `proc_pidinfo(PROC_PIDTASKINFO)` reports it.
+public struct ProcessSample: Sendable, Equatable {
+    /// Accumulated CPU time (user + system) in Mach absolute time units.
+    public var cpuTime: UInt64
+    /// Resident memory.
+    public var residentBytes: UInt64
+
+    public init(cpuTime: UInt64, residentBytes: UInt64 = 0) {
+        self.cpuTime = cpuTime
+        self.residentBytes = residentBytes
+    }
+}
+
+/// Every readable process by pid.
+public typealias ProcessTimes = [Int32: ProcessSample]
 
 /// A process's name and owner, read for the busiest few only.
 public struct ProcessDetails: Sendable, Equatable {
@@ -198,8 +225,8 @@ public enum ProcessCPU {
     public static func busiest(before: ProcessTimes, after: ProcessTimes, elapsed: Double, limit: Int) -> [Share] {
         guard elapsed > 0, limit > 0 else { return [] }
         let shares = after.map { pid, now -> Share in
-            let then = before[pid].flatMap { $0 <= now ? $0 : nil } ?? 0
-            return Share(pid: pid, percent: MachTime.seconds(now - then) / elapsed * 100)
+            let then = before[pid].flatMap { $0.cpuTime <= now.cpuTime ? $0.cpuTime : nil } ?? 0
+            return Share(pid: pid, percent: MachTime.seconds(now.cpuTime - then) / elapsed * 100)
         }
         return Array(shares.sorted { lhs, rhs in
             lhs.percent != rhs.percent ? lhs.percent > rhs.percent : lhs.pid < rhs.pid

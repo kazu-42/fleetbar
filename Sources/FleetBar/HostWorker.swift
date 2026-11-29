@@ -46,7 +46,7 @@ final class HostWorker {
         var failures = 0
     }
 
-    init(host: HostEntry, controlDirectory: URL?, deliver: @escaping @Sendable (UUID, RoundResult) async -> Void) {
+    init(host: HostEntry, controlDirectory: URL?, deliver: @escaping @Sendable (UUID, RoundReport) async -> Void) {
         let id = UUID()
         self.id = id
         self.host = host
@@ -58,8 +58,8 @@ final class HostWorker {
             await runHostLoop(
                 sampler: { HostSamplers.make(for: host, controlDirectory: controlDirectory) },
                 triggers: stream
-            ) { result in
-                await deliver(id, result)
+            ) { report in
+                await deliver(id, report)
             }
         }
     }

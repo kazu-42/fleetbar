@@ -71,13 +71,14 @@ private final class FakeMac: LocalSource {
         SystemReading(hostname: "Fake-Mac.local", release: "macOS 27.0", cores: 4, uptimeSeconds: clock, load1: 1.234, load5: 0.5, load15: 0.25)
     }
 
+    /// Process 40 is idle but the largest in memory.
     func processTimes() -> ProcessTimes {
         processReads += 1
         return [
-            10: machUnits(seconds: clock * 0.5),
-            20: machUnits(seconds: clock * 0.25),
-            30: machUnits(seconds: clock * 1.5),
-            40: 0,
+            10: ProcessSample(cpuTime: machUnits(seconds: clock * 0.5), residentBytes: 100 << 20),
+            20: ProcessSample(cpuTime: machUnits(seconds: clock * 0.25), residentBytes: 300 << 20),
+            30: ProcessSample(cpuTime: machUnits(seconds: clock * 1.5), residentBytes: 200 << 20),
+            40: ProcessSample(cpuTime: 0, residentBytes: 900 << 20),
         ]
     }
 
@@ -291,14 +292,17 @@ private final class FakeMac: LocalSource {
 
     @Test func theBusiestProcessesComeFirst() {
         let second = machUnits(seconds: 1)
-        let before: ProcessTimes = [1: 0, 2: 5 * second, 3: 9 * second, 4: 0, 5: 0]
-        let after: ProcessTimes = [
+        func times(_ values: [Int32: UInt64]) -> ProcessTimes {
+            values.mapValues { ProcessSample(cpuTime: $0) }
+        }
+        let before = times([1: 0, 2: 5 * second, 3: 9 * second, 4: 0, 5: 0])
+        let after = times([
             1: second, // 1 s over 2 s: 50%
             2: 7 * second, // 2 s: 100%
             3: second, // went back: a reused pid, counted whole (50%)
             4: second, // ties with 1 and 3; the lower pid first
             6: 3 * second, // new: 150%
-        ]
+        ])
         let busiest = ProcessCPU.busiest(before: before, after: after, elapsed: 2, limit: 4)
         #expect(busiest.map(\.pid) == [6, 2, 1, 3])
         #expect(zip(busiest.map(\.percent), [150.0, 100, 50, 50]).allSatisfy { abs($0 - $1) < 1e-6 })

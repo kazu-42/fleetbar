@@ -1,13 +1,15 @@
 import Foundation
 import os
 
-/// Reads this Mac straight from its kernel (see `LiveLocalSource`): no
-/// shell, no ps, no child process in any round. CPU and network are rates
+/// Reads this Mac straight from its kernel (see `LiveLocalSource`). Closed
+/// and popover rounds start no process at all. CPU and network are rates
 /// against the previous round's counters, so the first round is a
-/// baseline. The busiest processes are read only in rounds that ask for
-/// them; closed rounds never list a process.
+/// baseline. Processes are read only in rounds that ask for them: this
+/// user's own from libproc for the popover, and every user's from
+/// setuid-root `/bin/ps`, at most every `listingInterval`, while This
+/// Mac's detail window is on screen.
 public final class LocalHostSampler: HostSampler {
-    /// The busiest processes shown.
+    /// The busiest processes the card shows.
     public static let processLimit = 3
     /// A round that asks for processes without a recent reading of them
     /// reads them twice, this many seconds apart, instead of showing none.
@@ -15,9 +17,14 @@ public final class LocalHostSampler: HostSampler {
     /// A process reading older than this is not differenced: the use over
     /// a long gap (a pause, a slow interval) says little about now.
     public static let processBaselineLimit = 30.0
+    /// The shortest time between two runs of `/bin/ps` for the detail
+    /// window. Each run costs ps tens of milliseconds of CPU on a Mac with
+    /// a thousand processes.
+    public static let listingInterval = 5.0
 
     private struct Counters {
         var cpu: CPUTicks
+        var cores: [CPUTicks]
         var interfaces: [String: InterfaceCounters]
         var time: Double
     }
@@ -27,37 +34,49 @@ public final class LocalHostSampler: HostSampler {
     private let source: any LocalSource
     private var previous: Counters?
     private var processBaseline: (times: ProcessTimes, time: Double)?
+    /// The last list of every user's processes and when it was read.
+    private var listing: (table: ProcessTable, time: Double)?
 
     public init(source: any LocalSource = LiveLocalSource()) {
         self.source = source
     }
 
     public func sample(_ request: RoundRequest) async -> RoundResult {
-        var processes: [ProcessUsage] = []
+        var own: ProcessTable?
         if !request.processes {
             processBaseline = nil
         } else if previous == nil {
             // A baseline round: the next one differences these.
             processBaseline = (source.processTimes(), source.now())
         } else {
-            processes = await busiestProcesses()
+            own = await ownProcesses()
         }
+        var table = own
+        if request.detail {
+            table = await allProcesses() ?? own
+        } else {
+            listing = nil
+        }
+        let gpus = request.detail ? source.gpus() : []
 
         guard let cpu = source.cpuTicks(), let memory = source.memory() else {
             Self.logger.error("This Mac's CPU or memory statistics could not be read")
             return .empty
         }
-        let counters = Counters(cpu: cpu, interfaces: source.interfaceCounters(), time: source.now())
+        let counters = Counters(cpu: cpu, cores: source.coreTicks(), interfaces: source.interfaceCounters(), time: source.now())
         let last = previous
         previous = counters
         guard let last else { return .baseline }
         let elapsed = counters.time - last.time
         guard elapsed > 0, let cpuPercent = cpu.busyPercent(since: last.cpu) else { return .baseline }
 
-        let network = NetworkFilter.totals(
-            rates: InterfaceCounters.rates(from: last.interfaces, to: counters.interfaces, elapsed: elapsed)
-        )
+        let rates = InterfaceCounters.rates(from: last.interfaces, to: counters.interfaces, elapsed: elapsed)
+        let network = NetworkFilter.totals(rates: rates)
+        let coreUsage = counters.cores.count == last.cores.count
+            ? zip(counters.cores, last.cores).map { now, then in now.busyPercent(since: then) ?? 0 }
+            : []
         let system = source.system()
+        let date = Date()
         return .reading(HostReading(
             hostname: system.hostname,
             release: system.release,
@@ -75,15 +94,24 @@ public final class LocalHostSampler: HostSampler {
             disks: DiskFilter.shown(source.disks()),
             receiveBytesPerSecond: network?.receive,
             transmitBytesPerSecond: network?.transmit,
-            topProcesses: processes,
-            date: Date()
+            topProcesses: Array((own?.byCPU ?? []).prefix(Self.processLimit)),
+            date: date,
+            cpuBreakdown: cpu.breakdown(since: last.cpu),
+            coreUsage: coreUsage,
+            memoryBreakdown: memory.breakdown,
+            interfaces: rates.map {
+                InterfaceTraffic(device: $0.device, receive: $0.receive, transmit: $0.transmit, isPhysical: NetworkFilter.isPhysical($0.device))
+            },
+            processTable: table,
+            gpus: gpus
         ))
     }
 
-    /// The busiest processes since the last reading of them, which becomes
-    /// this one. Without a recent reading it takes one and waits
-    /// `processWarmup` first.
-    private func busiestProcesses() async -> [ProcessUsage] {
+    /// This user's processes since the last reading of them, which becomes
+    /// this one: the busiest by CPU and the largest by resident memory.
+    /// Without a recent reading it takes one and waits `processWarmup`
+    /// first.
+    private func ownProcesses() async -> ProcessTable {
         if let baseline = processBaseline, source.now() - baseline.time > Self.processBaselineLimit {
             processBaseline = nil
         }
@@ -91,22 +119,48 @@ public final class LocalHostSampler: HostSampler {
             processBaseline = (source.processTimes(), source.now())
             await source.sleep(seconds: Self.processWarmup)
         }
-        guard let baseline = processBaseline else { return [] }
+        let baseline = processBaseline ?? ([:], source.now())
         let times = source.processTimes()
         let now = source.now()
         processBaseline = (times, now)
         // A few spare in case one of them exits before its name is read.
-        let busiest = ProcessCPU.busiest(
-            before: baseline.times,
-            after: times,
-            elapsed: now - baseline.time,
-            limit: Self.processLimit + 3
-        )
-        var processes: [ProcessUsage] = []
-        for share in busiest where processes.count < Self.processLimit {
-            guard let details = source.processDetails(pid: share.pid) else { continue }
-            processes.append(ProcessUsage(pid: Int(share.pid), command: details.command, user: details.user, cpuPercent: share.percent))
+        let limit = ProcessTable.limit
+        let busiest = ProcessCPU.busiest(before: baseline.times, after: times, elapsed: now - baseline.time, limit: limit + 3)
+        let shares = Dictionary(uniqueKeysWithValues: busiest.map { ($0.pid, $0.percent) })
+        let largest = times.sorted { ($0.value.residentBytes, $1.key) > ($1.value.residentBytes, $0.key) }.prefix(limit + 3).map(\.key)
+
+        var details: [Int32: ProcessDetails] = [:]
+        func usage(_ pid: Int32) -> ProcessUsage? {
+            guard let sample = times[pid] else { return nil }
+            if details[pid] == nil { details[pid] = source.processDetails(pid: pid) }
+            guard let detail = details[pid] else { return nil }
+            return ProcessUsage(
+                pid: Int(pid),
+                command: detail.command,
+                user: detail.user,
+                cpuPercent: shares[pid] ?? 0,
+                residentBytes: Double(sample.residentBytes)
+            )
         }
-        return processes
+        return ProcessTable(
+            byCPU: Array(busiest.lazy.compactMap { usage($0.pid) }.prefix(limit)),
+            byMemory: Array(largest.lazy.compactMap { usage($0) }.prefix(limit)),
+            date: Date(),
+            allUsers: false
+        )
+    }
+
+    /// Every user's processes from `/bin/ps`, read again only after
+    /// `listingInterval`; nil when ps could not run.
+    private func allProcesses() async -> ProcessTable? {
+        if let listing, source.now() - listing.time < Self.listingInterval {
+            return listing.table
+        }
+        guard let output = await source.listAllProcesses() else { return listing?.table }
+        let processes = ProcessListParser.parse(output)
+        guard !processes.isEmpty else { return listing?.table }
+        let table = ProcessTable(processes: processes, date: Date(), allUsers: true)
+        listing = (table, source.now())
+        return table
     }
 }
