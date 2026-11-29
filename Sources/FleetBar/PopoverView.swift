@@ -102,6 +102,13 @@ struct PopoverHeader: View {
 
 /// The hosts side by side, one Stats column each. Up to four fit; more
 /// scroll sideways. A screen too short for the columns scrolls them.
+///
+/// The popover's window takes the size its content asks for, and a scroll
+/// view asks for no particular height, so the columns measure themselves
+/// and the scroll area takes their height, up to `maxHeight`
+/// (`PopoverLayout.scrollHeight`). The measurement is part of the layout:
+/// it runs only when the columns change, never while the popover is
+/// closed, since the model publishes nothing then.
 struct HostColumns: View {
     let cards: [HostCard]
     /// Opens a host's detail window, at a module or where it was.
@@ -110,6 +117,8 @@ struct HostColumns: View {
     var remove: ((String) -> Void)?
     /// The tallest the columns may be; the screen's height by default.
     var maxHeight: CGFloat = HostColumns.screenLimit(settings: false)
+    /// The columns' own height, as last laid out; 0 until then.
+    @State private var naturalHeight: CGFloat = 0
 
     static let visibleColumns = 4
 
@@ -117,37 +126,60 @@ struct HostColumns: View {
         let shown = min(cards.count, Self.visibleColumns)
         // Columns plus the hairlines between them.
         let width = CGFloat(shown) * StatsMetrics.popupWidth + CGFloat(max(0, shown - 1))
+        let height = PopoverLayout.scrollHeight(natural: naturalHeight, limit: maxHeight)
         ScrollView(cards.count > Self.visibleColumns ? [.horizontal, .vertical] : .vertical) {
-            HStack(alignment: .top, spacing: 0) {
-                ForEach(Array(cards.enumerated()), id: \.element.id) { index, card in
-                    if index > 0 {
-                        Divider()
+            row
+                .background {
+                    GeometryReader { proxy in
+                        Color.clear.preference(key: ColumnsHeightKey.self, value: proxy.size.height)
                     }
-                    HostColumnView(card: card) { module in
-                        open(card.host.name, module)
+                }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .onPreferenceChange(ColumnsHeightKey.self) { height in
+            // Whole points, so rounding never leaves a sliver to scroll.
+            let measured = height.rounded(.up)
+            if measured != naturalHeight { naturalHeight = measured }
+        }
+        .frame(width: width, height: height)
+    }
+
+    private var row: some View {
+        HStack(alignment: .top, spacing: 0) {
+            ForEach(Array(cards.enumerated()), id: \.element.id) { index, card in
+                if index > 0 {
+                    Divider()
+                }
+                HostColumnView(card: card) { module in
+                    open(card.host.name, module)
+                }
+                .contextMenu {
+                    Button("詳細ウィンドウを開く") {
+                        open(card.host.name, nil)
                     }
-                    .contextMenu {
-                        Button("詳細ウィンドウを開く") {
-                            open(card.host.name, nil)
-                        }
-                        if let remove {
-                            Button("「\(card.host.name)」を削除", role: .destructive) {
-                                remove(card.host.name)
-                            }
+                    if let remove {
+                        Button("「\(card.host.name)」を削除", role: .destructive) {
+                            remove(card.host.name)
                         }
                     }
                 }
             }
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(width: width)
-        .frame(maxHeight: maxHeight)
     }
 
     /// The visible screen less the popover's header, its margins and, when
     /// shown, the settings.
     static func screenLimit(settings: Bool) -> CGFloat {
-        max(300, (NSScreen.main?.visibleFrame.height ?? 800) - (settings ? 190 : 70))
+        PopoverLayout.limit(visibleHeight: NSScreen.main.map { $0.visibleFrame.height } ?? 800, settingsShown: settings)
+    }
+}
+
+/// The height of the columns inside their scroll view.
+private struct ColumnsHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }
 
