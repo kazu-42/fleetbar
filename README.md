@@ -4,7 +4,7 @@ A native macOS menu bar monitor for this Mac and for Linux or macOS servers over
 
 The popover and the detail window are modelled on the popups of [Stats](https://github.com/exelban/stats) v3 (MIT, © Serhiy Mytrovtsiy): its section titles, ring gauges, history charts, colours and process lists, redrawn in SwiftUI. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-The popover is Stats' "Combined modules" popup with one column per host, side by side (up to four fit; more scroll sideways):
+The popover is Stats' "Combined modules" popup with one column per host, side by side (up to four fit; more scroll sideways). It opens as tall as its columns, up to the screen below the menu bar; only a shorter screen scrolls them:
 
 - **CPU**: system and user over idle as a ring, the use of the efficiency, performance and super cores on Apple silicon, the load, and a column per logical core in its kind's colour (a Mac over SSH reports only its total, shown as a history on a fixed 0–100% scale)
 - **Top processes**: the three busiest by CPU with their resident memory (%CPU: 100% is one core; on This Mac the user's own processes, with the app's icon)
@@ -52,7 +52,7 @@ Three ways to add or remove one:
 
 ## Detail window
 
-Click a host's column, its **詳細** button or a section's button (also in the column's context menu) to open its window; doing it again brings the open window forward, at the section's module if you clicked one. The window is laid out like Stats v3's monitoring pane: a sidebar with the host (its status, hostname, release, kernel, uptime, last round and how it is read) and its modules, and the selected module's dashboard and sections in light rounded boxes. The **期間** picker (5分 / 15分 / 1時間) sets the range of every chart, and under the pointer each chart shows the exact values and the time of the nearest round.
+Click a host's column, its **詳細** button or a section's button (also in the column's context menu) to open its window; doing it again brings the open window forward, at the section's module if you clicked one. A window left open when FleetBar quits is not reopened at the next launch: the app starts with its menu bar item only. The window is laid out like Stats v3's monitoring pane: a sidebar with the host (its status, hostname, release, kernel, uptime, last round and how it is read) and its modules, and the selected module's dashboard and sections in light rounded boxes. The **期間** picker (5分 / 15分 / 1時間) sets the range of every chart, and under the pointer each chart shows the exact values and the time of the nearest round.
 
 ![The CPU pane of This Mac (sample data)](docs/screenshots/detail-cpu.png)
 
@@ -130,6 +130,16 @@ An unreachable host has only `name` and `reachable: false`. `cpuPercent` is the 
 
 runs the app's own model and host loops without the UI, with the popover held open or closed, or one host's detail window held visible, for the given number of seconds (after a warm-up round on every host), then prints FleetBar's own CPU time, the CPU time of the children it reaped (the ssh commands for the servers), how many processes it started and its wake-ups per second, all from `proc_pid_rusage` of itself. It uses the hosts in hosts.json and the app's interval settings, and changes nothing. Drawing the popover is not included. `swift scripts/rusage.swift PID SECONDS` measures another process the same way, such as the running app or Stats.
 
+## Checking the real windows: `--check-windows`
+
+```sh
+.build/release/FleetBar --check-windows /tmp/fleetbar-check
+```
+
+starts the menu bar app, opens its own popover and then the first host's detail window, lets a few rounds come in, and logs each window's frame, its hosting view's fitting size, the height its content needs and the screen's visible frame. It writes PNGs of both windows as they are drawn, in light and dark appearance, and exits 1 when a window is collapsed (clearly shorter than its content needs while the screen has room), 2 when a window does not open, or 4 when a window hangs the app: a watchdog on another queue gives each window 20 seconds, then samples the process into `hang-sample.txt` next to the PNGs. A run takes about 25 seconds with the windows on screen, and the app comes to the front for the detail window. The PNGs show your real hosts and figures, so write them outside the repository. A capture draws the windows' own views, so it needs no Screen Recording permission; the popover's material, which the window server draws, comes out as the plain window background.
+
+On macOS 27 the menu bar draws status items in another process and hands a click on FleetBar's to the app as a request for the item's window; neither `performClick` on the item's button nor synthesized mouse events open a `MenuBarExtra` there. After trying `performClick`, the check makes that request itself, through AppKit's private `_requestExpandedInterfaceSession`, so SwiftUI opens and sizes the popover as it does for a click. Only this flag uses it.
+
 ## The power design
 
 Stats redraws its menu bar widgets every few seconds all the time. FleetBar only needs fast rounds while someone looks at the popover:
@@ -193,7 +203,8 @@ shows every round (outcome, failures, popover state), pauses, hosts that stop or
 ## Layout
 
 - `Sources/FleetBarCore` — the samplers (`LocalHostSampler`, `LiveLocalSource` and `LocalDevices` for this Mac, `RemoteHostSampler` with MachineStatus over ssh and FleetBar's `RemoteProbe`), the ps, ioreg, diskstats, perflevel and battery parsers, the gauge, mirrored-scale and connectivity-grid math, each host's `HostHistory`, the leak check, chart scales, runners, the host list and hosts.json, the refresh policy, the icon mapping, filters, formatting, the `--json` summaries and the `--bench` report. No UI.
-- `Sources/FleetBar` — the app: `main.swift` (CLI or app), the main-actor model that paces each host's loop, the bench, system event observers, the SwiftUI views (`Stats/` holds the Stats-style parts, palette, charts and portals; `Detail/` the detail window) and the screenshot renderer.
+- `Sources/FleetBar` — the app: `main.swift` (CLI or app), the main-actor model that paces each host's loop, the bench, system event observers, the SwiftUI views (`Stats/` holds the Stats-style parts, palette, charts and portals; `Detail/` the detail window), the screenshot renderer and the check of the real windows (`--check-windows`).
 - `Tests/FleetBarCoreTests` — Swift Testing tests, including an end-to-end round on this Mac.
+- `Tests/FleetBarTests` — tests of the app's views that need a window, such as the detail window's observer surviving the switch from "loading" to the pane.
 - `Vendor/Rayon` — Rayon at a pinned commit; only `Foundation/MachineStatus` is used, for the servers. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - `scripts` — `make-app.sh` builds the app bundle; `rusage.swift` measures a running process.
