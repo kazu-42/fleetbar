@@ -4,12 +4,15 @@ import SwiftUI
 
 /// `FleetBar --check-windows DIR`: the real app checks its own windows,
 /// without anyone clicking. It opens its popover from its own status item,
-/// then one detail window, lets a few rounds come in, logs each window's
-/// frame, its hosting view's fitting size, the size its content needs and
-/// the screen's visible frame, writes PNGs of the windows as drawn (light
-/// and dark), and exits 1 when a window is collapsed: clearly shorter than
-/// it needs while the screen has room. The PNGs show the real hosts and
-/// figures, so DIR belongs outside the repository.
+/// then a detail window for one host of each kind (this Mac, a Linux
+/// server, a Mac over SSH) and turns every window to each of its panes,
+/// giving each pane a few rounds. It logs each window's frame, its hosting
+/// view's fitting size, the size its content needs and the screen's
+/// visible frame, writes PNGs of the windows as drawn (light and dark; a
+/// pane taller than its window page by page), and exits 1 when a window
+/// is collapsed (clearly shorter than it needs while the screen has room)
+/// or a pane shows no data. The PNGs show the real hosts and figures, so
+/// DIR belongs outside the repository.
 ///
 /// A window that hangs the app (a layout that never settles holds the main
 /// thread) is caught by a watchdog on another queue: after `stepLimit` it
@@ -24,12 +27,18 @@ enum WindowCheck {
     static var directory: URL?
     /// The app's model, set as the app starts.
     static weak var model: MonitorModel?
+    /// SwiftUI's action that opens windows, from the popover's view, which
+    /// is the first to appear.
+    private static var openWindow: OpenWindowAction?
 
-    /// How long a window stays open before it is measured: a few rounds at
-    /// the open interval, for real figures in every column.
-    private static let settle: Duration = .seconds(8)
-    /// The longest one window's step may take, settling and captures
-    /// included, before the watchdog calls it a hang.
+    /// How long the popover stays open before it is measured: a couple of
+    /// rounds at the open interval, for real figures in every column.
+    private static let settle: Duration = .seconds(6)
+    /// Rounds each pane gets before it is captured, so its charts and
+    /// tables update at least once.
+    private static let roundsPerPane = 2
+    /// The longest one step (a window, a pane, its captures) may take
+    /// before the watchdog calls it a hang.
     private static let stepLimit: TimeInterval = 20
 
     static func startIfRequested() {
@@ -39,9 +48,16 @@ enum WindowCheck {
         }
     }
 
+    /// The popover's view appeared; during a check it hands over the action
+    /// that opens the detail windows.
+    static func popoverAppeared(openWindow action: OpenWindowAction) {
+        guard directory != nil else { return }
+        openWindow = action
+    }
+
     private static func run(directory: URL) async -> Int32 {
         do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: directory.appending(path: "detail"), withIntermediateDirectories: true)
         } catch {
             log("cannot create \(directory.path): \(error.localizedDescription)")
             return 2
@@ -66,32 +82,60 @@ enum WindowCheck {
         watchdog.arm("the popover", seconds: stepLimit)
         try? await Task.sleep(for: settle)
         let popoverNeeds = popoverNatural(model: model, width: popover.frame.width)
-        var collapsed = check(popover, name: "popover", height: popover.frame.height, needs: popoverNeeds)
+        var failed = check(popover, name: "popover", height: popover.frame.height, needs: popoverNeeds)
         await capture(popover, name: "popover", in: directory)
 
-        guard let host = model.cards.first?.host.name else {
+        // One host of each kind, each in its own window.
+        let hosts = hostsOfEachKind(model.cards)
+        guard !hosts.isEmpty else {
             log("no host to open a detail window for")
-            return collapsed ? 1 : 0
+            return failed ? 1 : 0
         }
-        watchdog.arm("the detail window", seconds: stepLimit)
-        model.openDetailWindow(host: host)
-        guard let detail = await wait(seconds: 5, for: { detailWindow(title: host) }) else {
-            log("the detail window did not open")
-            describeWindows()
-            return 2
+        var windows: [(host: String, kind: String, window: NSWindow)] = []
+        for (host, kind) in hosts {
+            watchdog.arm("opening the detail window of \(host)", seconds: stepLimit)
+            guard let window = await openDetailWindow(host: host) else {
+                log("the detail window of \(host) did not open")
+                describeWindows()
+                return 2
+            }
+            log("detail window of \(host) (\(kind)) opened: frame \(describe(window.frame)), restorable \(window.isRestorable)")
+            windows.append((host, kind, window))
         }
-        log("detail window opened: frame \(describe(detail.frame)), restorable \(detail.isRestorable)")
-        try? await Task.sleep(for: settle)
-        // A detail window may have any size the person gave it, down to the
-        // least its content takes; less than that is collapsed.
-        collapsed = check(detail, name: "detail", height: detail.contentLayoutRect.height, needs: DetailWindowContent.minimumSize) || collapsed
-        await capture(detail, name: "detail", in: directory)
+        for (host, _, window) in windows {
+            // A detail window may have any size the person gave it, down to
+            // the least its content takes; less than that is collapsed.
+            failed = check(window, name: "detail \(host)", height: window.contentLayoutRect.height, needs: DetailWindowContent.minimumSize) || failed
+        }
+
+        // Every pane, in every window that has it, at the same time.
+        for module in StatsModule.allCases {
+            let showing = windows.filter { entry in
+                model.details[entry.host].map { DetailModules.shown(for: $0).contains(module) } ?? (module != .battery)
+            }
+            guard !showing.isEmpty else { continue }
+            watchdog.arm("turning to \(module.rawValue)", seconds: stepLimit)
+            let rounds = roundCounts(model)
+            for entry in showing {
+                model.requestModule(module, host: entry.host)
+            }
+            await waitForRounds(model, after: rounds, hosts: showing.map(\.host))
+            watchdog.arm("checking and capturing \(module.rawValue)", seconds: stepLimit)
+            for entry in showing {
+                failed = checkPane(entry.window, host: entry.host, module: module, model: model, roundsBefore: rounds[entry.host] ?? 0) || failed
+            }
+            await capturePanes(showing.map { (host: $0.host, window: $0.window) }, module: module, in: directory.appending(path: "detail"))
+        }
         watchdog.disarm()
-        log(collapsed ? "FAIL: a window is collapsed" : "OK: no window is collapsed")
-        return collapsed ? 1 : 0
+        for (host, _, window) in windows {
+            log("detail window of \(host): restorable \(window.isRestorable) after its panes")
+            window.close()
+        }
+        log(failed ? "FAIL: a window or pane did not pass" : "OK: every window and pane passed")
+        return failed ? 1 : 0
     }
 
-    // MARK: Opening the popover
+    // MARK: Opening the windows
 
     /// Opens the popover as a click in the menu bar does. The button's own
     /// click opens it where the app draws its status item itself. On
@@ -116,6 +160,30 @@ enum WindowCheck {
             return window
         }
         return nil
+    }
+
+    /// Opens a host's detail window as its column in the popover does.
+    private static func openDetailWindow(host: String) async -> NSWindow? {
+        guard let openWindow else {
+            log("the popover's view never handed over its window action")
+            return nil
+        }
+        openWindow(id: DetailWindow.id, value: host)
+        NSApplication.shared.activate()
+        return await wait(seconds: 5) { detailWindow(title: host) }
+    }
+
+    /// The first host of each kind, in the popover's order.
+    private static func hostsOfEachKind(_ cards: [HostCard]) -> [(host: String, kind: String)] {
+        var kinds: [String] = []
+        var hosts: [(host: String, kind: String)] = []
+        for card in cards {
+            let kind = card.host.isLocal ? "this Mac" : (card.reading?.kernel == "Linux" ? "a Linux server" : "a Mac or other host over SSH")
+            guard !kinds.contains(kind) else { continue }
+            kinds.append(kind)
+            hosts.append((card.host.name, kind))
+        }
+        return hosts
     }
 
     /// The window of the MenuBarExtra, once it is on screen.
@@ -161,6 +229,25 @@ enum WindowCheck {
         return find()
     }
 
+    // MARK: Rounds
+
+    private static func roundCounts(_ model: MonitorModel) -> [String: Int] {
+        Dictionary(model.roundCounts.map { ($0.host.name, $0.counts.rounds) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// Waits until each of `hosts` has finished `roundsPerPane` rounds
+    /// more than in `before`, or a slow host has had its time.
+    private static func waitForRounds(_ model: MonitorModel, after before: [String: Int], hosts: [String]) async {
+        let deadline = Date().addingTimeInterval(12)
+        while Date() < deadline {
+            let now = roundCounts(model)
+            if hosts.allSatisfy({ (now[$0] ?? 0) - (before[$0] ?? 0) >= roundsPerPane }) { break }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        // The last round's figures reach the views.
+        try? await Task.sleep(for: .milliseconds(300))
+    }
+
     // MARK: Measuring
 
     /// The popover's content laid out off screen at its full height, never
@@ -184,6 +271,52 @@ enum WindowCheck {
         return collapsed
     }
 
+    /// Logs one pane of one window and says whether it failed: its window
+    /// took the turn to the pane and shows the host's detail, not
+    /// "loading", after its rounds.
+    private static func checkPane(_ window: NSWindow, host: String, module: StatsModule, model: MonitorModel, roundsBefore: Int) -> Bool {
+        let rounds = (roundCounts(model)[host] ?? 0) - roundsBefore
+        let turned = model.requestedModules[host] == nil
+        let hasData = model.details[host]?.reading != nil
+        var size = "no scroll view"
+        if let scroll = paneScrollView(in: window), let document = scroll.documentView {
+            size = String(format: "content %.0f tall in %.0f visible (%d page%@)", document.frame.height, scroll.contentView.bounds.height, pageOffsets(scroll).count, pageOffsets(scroll).count == 1 ? "" : "s")
+        }
+        let failures = [turned ? nil : "did not turn to it", hasData ? nil : "shows no data"].compactMap(\.self)
+        log("pane \(host) / \(module.rawValue): window \(describe(window.frame)), \(size), \(rounds) rounds while shown — \(failures.isEmpty ? "PASS" : "FAIL: " + failures.joined(separator: ", "))")
+        return !failures.isEmpty
+    }
+
+    /// The scroll view of the window's pane: the outermost one, around the
+    /// pane's own tables.
+    private static func paneScrollView(in window: NSWindow) -> NSScrollView? {
+        var queue: [NSView] = window.contentView.map { [$0] } ?? []
+        while !queue.isEmpty {
+            let view = queue.removeFirst()
+            if let scroll = view as? NSScrollView { return scroll }
+            queue.append(contentsOf: view.subviews)
+        }
+        return nil
+    }
+
+    /// The offsets of the visible pages of a pane, from the top.
+    private static func pageOffsets(_ scroll: NSScrollView) -> [CGFloat] {
+        let content = scroll.documentView?.frame.height ?? 0
+        let visible = scroll.contentView.bounds.height
+        guard visible > 0, content > visible + 1 else { return [0] }
+        let pages = Int((content / visible).rounded(.up))
+        return (0 ..< pages).map { min(CGFloat($0) * visible, content - visible) }
+    }
+
+    /// Scrolls the pane so the page `offset` from the top shows.
+    private static func scroll(_ scroll: NSScrollView, toOffset offset: CGFloat) {
+        guard let document = scroll.documentView else { return }
+        let visible = scroll.contentView.bounds.height
+        let y = document.isFlipped ? offset : document.frame.height - visible - offset
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, y)))
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
     private static func firstView(named part: String, in view: NSView?) -> NSView? {
         guard let view else { return nil }
         if view.className.contains(part) { return view }
@@ -205,18 +338,49 @@ enum WindowCheck {
     private static func capture(_ window: NSWindow, name: String, in directory: URL) async {
         let original = NSApp.appearance
         defer { NSApp.appearance = original }
-        for (suffix, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+        for (suffix, appearance) in appearances {
             NSApp.appearance = NSAppearance(named: appearance)
-            try? await Task.sleep(for: .milliseconds(1_000))
-            window.contentView?.layoutSubtreeIfNeeded()
-            window.displayIfNeeded()
-            let url = directory.appending(path: "\(name)-\(suffix).png")
-            let drawn = window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]).map(\.rawValue) ?? "?"
-            if write(window, to: url) {
-                log("wrote \(url.path) (window appearance \(drawn))")
-            } else {
-                log("could not capture the \(name) (\(suffix))")
+            try? await Task.sleep(for: .milliseconds(800))
+            save(window, to: directory.appending(path: "\(name)-\(suffix).png"))
+        }
+    }
+
+    /// Every window's pane in light and in dark, page by page from the top.
+    private static func capturePanes(_ windows: [(host: String, window: NSWindow)], module: StatsModule, in directory: URL) async {
+        let original = NSApp.appearance
+        defer { NSApp.appearance = original }
+        for (suffix, appearance) in appearances {
+            NSApp.appearance = NSAppearance(named: appearance)
+            try? await Task.sleep(for: .milliseconds(800))
+            for (host, window) in windows {
+                guard let pane = paneScrollView(in: window) else {
+                    save(window, to: directory.appending(path: "\(slug(host))-\(module.rawValue)-\(suffix).png"))
+                    continue
+                }
+                for (page, offset) in pageOffsets(pane).enumerated() {
+                    scroll(pane, toOffset: offset)
+                    try? await Task.sleep(for: .milliseconds(300))
+                    save(window, to: directory.appending(path: "\(slug(host))-\(module.rawValue)-\(suffix)-\(page + 1).png"))
+                }
+                scroll(pane, toOffset: 0)
             }
+        }
+    }
+
+    private static let appearances: [(String, NSAppearance.Name)] = [("light", .aqua), ("dark", .darkAqua)]
+
+    private static func slug(_ name: String) -> String {
+        name.lowercased().map { $0.isLetter || $0.isNumber ? String($0) : "-" }.joined()
+    }
+
+    private static func save(_ window: NSWindow, to url: URL) {
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        let drawn = window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]).map(\.rawValue) ?? "?"
+        if write(window, to: url) {
+            log("wrote \(url.path) (window appearance \(drawn))")
+        } else {
+            log("could not capture \(url.lastPathComponent)")
         }
     }
 

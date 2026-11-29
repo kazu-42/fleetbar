@@ -20,11 +20,7 @@ struct PopoverView: View {
             }
             .onAppear {
                 model.popoverContentAppeared()
-            }
-            .onChange(of: model.pendingDetailWindow) {
-                if let host = model.takePendingDetailWindow() {
-                    openDetail(host, module: nil)
-                }
+                WindowCheck.popoverAppeared(openWindow: openWindow)
             }
     }
 }

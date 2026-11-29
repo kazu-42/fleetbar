@@ -51,9 +51,10 @@ public enum CLICommand: Sendable, Equatable {
                                         FleetBar's CPU time and wake-ups
       FleetBar --render-screenshots DIR draw the cards and the detail window with sample
                                         hosts into PNG files in DIR
-      FleetBar --check-windows DIR      start the app, open its popover and a detail window,
-                                        log their sizes, save PNGs of them (real hosts) in
-                                        DIR; exit 1 if one is collapsed, 2 if one does not
+      FleetBar --check-windows DIR      start the app, open its popover and a detail window
+                                        per kind of host at every pane, log their sizes,
+                                        save PNGs of them (real hosts) in DIR; exit 1 if one
+                                        is collapsed or shows no data, 2 if one does not
                                         open, 4 if one hangs the app (sampled into DIR)
     Hosts are kept in ~/Library/Application Support/FleetBar/hosts.json.
     """
