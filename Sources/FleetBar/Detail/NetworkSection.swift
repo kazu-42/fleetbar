@@ -41,7 +41,6 @@ struct NetworkSection: View {
         }
         let rows = Figures.interface(
             detail.reading,
-            answered: answered,
             latency: LatencySummary.of(samples),
             isLocal: detail.host.isLocal
         )

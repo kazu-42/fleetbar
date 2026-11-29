@@ -245,7 +245,7 @@ enum Figures {
 
     /// The interface, whether it is up and its address; latency and jitter
     /// of the rounds for a server.
-    static func interface(_ reading: HostReading?, answered: Bool, latency: LatencySummary?, isLocal: Bool) -> [Figure] {
+    static func interface(_ reading: HostReading?, latency: LatencySummary?, isLocal: Bool) -> [Figure] {
         var rows: [Figure] = []
         let busiest = reading?.interfaces.filter(\.isPhysical).max { $0.receive + $0.transmit < $1.receive + $1.transmit }
         rows.append(Figure(label: "インターフェース", value: reading?.primaryInterface?.name ?? busiest?.device ?? "—"))
