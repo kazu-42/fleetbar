@@ -20,11 +20,14 @@ enum Screenshots {
         let server = SampleHost.linuxServer(now: now)
         let studio = SampleHost.macOverSSH(now: now)
 
-        // The popover as it opens, with the settings behind the gear.
+        // The popover as it opens, with the settings behind the gear. The
+        // columns are laid out at their full height: a scrolling column
+        // learns its height only after the first layout, which is the one
+        // drawn here.
         let cards = [mac.card, server.card, studio.card]
         let overview = VStack(alignment: .leading, spacing: 0) {
             PopoverHeader(showSettings: .constant(false))
-            HostColumns(cards: cards, maxHeight: 4_000)
+            HostColumns(cards: cards, scrolls: false)
         }
         .padding(4)
         let overviewWidth = CGFloat(cards.count) * (StatsMetrics.popupWidth + 1) - 1 + 8
