@@ -215,7 +215,10 @@ struct SectionCell: View {
         case .cpu:
             CPUPortal(reading: reading, history: card.cpuHistory) { open(.cpu) }
         case .processes:
-            ProcessesPortal(processes: reading.topProcesses, isLocal: card.host.isLocal)
+            // This Mac's sampler, here or as a Mac's agent, names only the
+            // user's own processes in the card, whatever the detail
+            // window's table lists.
+            ProcessesPortal(processes: reading.topProcesses, isLocal: card.host.isLocal, ownOnly: card.host.isLocal || (reading.kernel == "Darwin" && card.agentStatus?.isInUse == true))
         case .gpu:
             if let gpu = reading.gpus.first {
                 GPUPortal(gpu: gpu) { open(.gpu) }

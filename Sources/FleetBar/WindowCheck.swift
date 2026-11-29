@@ -91,6 +91,7 @@ enum WindowCheck {
         var failed = check(popover, name: "popover", height: popover.frame.height, needs: popoverNeeds)
         failed = checkAlignment() || failed
         await capture(popover, name: "popover", in: directory)
+        await captureSettings(popover, model: model, in: directory)
         if popoverOnly {
             watchdog.disarm()
             log(failed ? "FAIL: the popover did not pass" : "OK: the popover passed")
@@ -123,7 +124,7 @@ enum WindowCheck {
         // Every pane, in every window that has it, at the same time.
         for module in StatsModule.allCases {
             let showing = windows.filter { entry in
-                model.details[entry.host].map { DetailModules.shown(for: $0).contains(module) } ?? (module != .battery)
+                model.details[entry.host].map { DetailModules.shown(for: $0).contains(module) } ?? (module != .battery && module != .sensors)
             }
             guard !showing.isEmpty else { continue }
             watchdog.arm("turning to \(module.rawValue)", seconds: stepLimit)
@@ -365,6 +366,21 @@ enum WindowCheck {
     /// changes, not the window's: SwiftUI keeps a detail window's own
     /// appearance to itself, so setting it there left the frame dark and
     /// the content light.
+    /// The popover with its settings shown, the servers' agents among
+    /// them; the person's choice to show them or not is put back after.
+    private static func captureSettings(_ popover: NSWindow, model: MonitorModel, in directory: URL) async {
+        let key = "showSettings"
+        let shown = UserDefaults.standard.bool(forKey: key)
+        if !shown { UserDefaults.standard.set(true, forKey: key) }
+        try? await Task.sleep(for: settle)
+        for card in model.cards where !card.host.isLocal {
+            log("agent of \(card.host.name): \(card.agentStatus.map(AgentPath.settingsLine) ?? "—")")
+        }
+        await capture(popover, name: "popover-settings", in: directory)
+        if !shown { UserDefaults.standard.set(false, forKey: key) }
+        try? await Task.sleep(for: settle)
+    }
+
     private static func capture(_ window: NSWindow, name: String, in directory: URL) async {
         let original = NSApp.appearance
         defer { NSApp.appearance = original }

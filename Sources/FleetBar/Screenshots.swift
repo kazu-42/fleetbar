@@ -1,4 +1,5 @@
 import AppKit
+import FleetBarAgentKit
 import FleetBarCore
 import SwiftUI
 
@@ -34,7 +35,7 @@ enum Screenshots {
         var written = [write(overview, width: overviewWidth, to: directory.appending(path: "overview.png"))]
 
         let modules: [(StatsModule, SampleHost)] = [
-            (.cpu, mac), (.memory, mac), (.network, server), (.gpu, mac), (.disk, mac), (.battery, mac),
+            (.cpu, mac), (.memory, mac), (.network, server), (.gpu, mac), (.disk, mac), (.sensors, server), (.battery, mac),
         ]
         for (module, host) in modules {
             let view = HostDetailView(
@@ -144,7 +145,12 @@ struct SampleHost {
             levels: [CoreLevel(name: "Performance", logicalCores: 8), CoreLevel(name: "Efficiency", logicalCores: 4)],
             battery: BatteryReading(level: 0.82, onAC: false, isCharging: false, isCharged: false, minutesRemaining: 312, health: 91, cycles: 214),
             // Addresses from the documentation ranges (RFC 5737).
-            primary: PrimaryInterface(name: "en0", isUp: true, localAddress: "192.0.2.10")
+            primary: PrimaryInterface(name: "en0", isUp: true, localAddress: "192.0.2.10"),
+            processIO: [
+                ProcessIOUsage(pid: 1_037, command: "swift-frontend", readBytesPerSecond: 2_150_000, writeBytesPerSecond: 4_420_000),
+                ProcessIOUsage(pid: 1_074, command: "Safari", readBytesPerSecond: 48_000, writeBytesPerSecond: 310_000),
+                ProcessIOUsage(pid: 1_000, command: "Music", readBytesPerSecond: 126_000, writeBytesPerSecond: 0),
+            ]
         )
     }
 
@@ -176,7 +182,19 @@ struct SampleHost {
             interfaces: [("ens4", true), ("docker0", false), ("tailscale0", false)],
             // Two dropped rounds 10 minutes ago and a slow spell.
             failures: [200, 201, 40],
-            primary: PrimaryInterface(name: "ens4", isUp: true, localAddress: "198.51.100.7")
+            primary: PrimaryInterface(name: "ens4", isUp: true, localAddress: "198.51.100.7"),
+            temperatures: [
+                TemperatureReading(chip: "k10temp", label: "Tctl", celsius: 54.25),
+                TemperatureReading(chip: "k10temp", label: "Tccd1", celsius: 49.5),
+                TemperatureReading(chip: "nvme", label: "Composite", celsius: 41.85),
+                TemperatureReading(chip: "nvme", label: "Sensor 1", celsius: 41.85),
+                TemperatureReading(chip: "nvme", label: "Sensor 2", celsius: 44.85),
+            ],
+            processIO: [
+                ProcessIOUsage(pid: 1_074, command: "python3", readBytesPerSecond: 3_400_000, writeBytesPerSecond: 860_000),
+                ProcessIOUsage(pid: 1_000, command: "node", readBytesPerSecond: 0, writeBytesPerSecond: 212_000),
+            ],
+            agent: .inUse(version: AgentProtocol.version)
         )
     }
 
@@ -231,7 +249,10 @@ struct SampleHost {
         perCore: Bool = true,
         levels: [CoreLevel] = [],
         battery: BatteryReading? = nil,
-        primary: PrimaryInterface? = nil
+        primary: PrimaryInterface? = nil,
+        temperatures: [TemperatureReading] = [],
+        processIO: [ProcessIOUsage] = [],
+        agent: AgentStatus? = nil
     ) -> SampleHost {
         var wobble = Wobble(state: seed)
         var history = HostHistory()
@@ -298,6 +319,8 @@ struct SampleHost {
             )
             reading!.battery = battery
             reading!.primaryInterface = primary
+            reading!.temperatures = temperatures
+            reading!.processIO = processIO
             history.record(RoundReport(result: .reading(reading!), started: date.addingTimeInterval(-trip), duration: trip))
         }
         let recent = history.samples.suffix(HostWorker.historyLength * 2).filter { $0.cpu != nil }.suffix(HostWorker.historyLength)
@@ -316,7 +339,8 @@ struct SampleHost {
             diskHistory: recent.map { DiskPoint(read: $0.diskRead, write: $0.diskWrite) },
             answered: history.samples.suffix(HostWorker.connectivityLength).map(\.answered),
             consecutiveFailures: 0,
-            lastAttempt: now
+            lastAttempt: now,
+            agentStatus: host.isLocal ? nil : (agent ?? .off)
         )
         let detail = HostDetail(
             host: host,
@@ -324,7 +348,8 @@ struct SampleHost {
             history: history,
             consecutiveFailures: 0,
             lastAttempt: now,
-            lastRoundTrip: history.samples.last?.roundTrip
+            lastRoundTrip: history.samples.last?.roundTrip,
+            agentStatus: host.isLocal ? nil : (agent ?? .off)
         )
         return SampleHost(card: card, detail: detail)
     }

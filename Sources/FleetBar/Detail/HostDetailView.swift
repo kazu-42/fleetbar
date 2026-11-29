@@ -120,6 +120,8 @@ struct HostDetailView: View {
                 GPUSection(detail: detail, samples: samples, span: span)
             case .disk:
                 DiskSection(detail: detail, samples: samples, span: span)
+            case .sensors:
+                SensorsSection(detail: detail)
             case .battery:
                 BatterySection(detail: detail)
             }
@@ -129,11 +131,14 @@ struct HostDetailView: View {
     }
 }
 
-/// The modules a host's detail window offers: the battery only where the
-/// host has one (This Mac).
+/// The modules a host's detail window offers: the sensors only where an
+/// agent reads temperatures, the battery only where the host has one.
 enum DetailModules {
     static func shown(for detail: HostDetail) -> [StatsModule] {
         var modules: [StatsModule] = [.cpu, .gpu, .memory, .disk, .network]
+        if detail.reading?.temperatures.isEmpty == false {
+            modules.append(.sensors)
+        }
         if detail.reading?.battery != nil {
             modules.append(.battery)
         }
@@ -239,7 +244,12 @@ struct DetailSidebar: View {
             fact("カーネル", detail.reading?.kernel ?? "—")
             fact("起動してから", detail.reading.map { Format.uptime($0.uptimeSeconds) } ?? "—")
             fact("最終ラウンド", lastRound)
-            fact("取得方法", detail.host.isLocal ? "このMacのカーネルから直接" : AgentPath.description(detail.agentStatus ?? .checking))
+            fact(
+                "取得方法",
+                detail.host.isLocal ? "このMacのカーネルから直接" : AgentPath.description(detail.agentStatus ?? .checking),
+                help: detail.host.isLocal ? nil : AgentPath.help(detail.agentStatus ?? .checking),
+                lines: 3
+            )
         }
     }
 
@@ -252,7 +262,7 @@ struct DetailSidebar: View {
         return text
     }
 
-    private func fact(_ label: String, _ value: String) -> some View {
+    private func fact(_ label: String, _ value: String, help: String? = nil, lines: Int = 1) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(label)
                 .font(.system(size: 10))
@@ -260,10 +270,11 @@ struct DetailSidebar: View {
             Text(value)
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
+                .lineLimit(lines)
+                .truncationMode(lines == 1 ? .middle : .tail)
+                .fixedSize(horizontal: false, vertical: lines > 1)
                 .textSelection(.enabled)
-                .help(value)
+                .help(help ?? value)
         }
     }
 }

@@ -199,19 +199,24 @@ struct NetworkPortal: View {
     }
 }
 
-/// The busiest processes under a section title. This Mac's list in the
-/// popover is the user's own processes only.
+/// The busiest processes under a section title. A Mac's list in the
+/// popover, This Mac's or one read by its agent, is the user's own
+/// processes only.
 struct ProcessesPortal: View {
     let processes: [ProcessUsage]
     let isLocal: Bool
+    /// Only the user's own processes; nil when it is This Mac (isLocal).
+    var ownOnly: Bool?
 
     var body: some View {
+        let own = ownOnly ?? isLocal
         VStack(alignment: .leading, spacing: 0) {
-            StatsSectionTitle(isLocal ? "上位プロセス（自分のプロセス）" : "上位プロセス")
-                .help(isLocal ? Self.localNote : "")
+            StatsSectionTitle(own ? "上位プロセス（自分のプロセス）" : "上位プロセス")
+                .help(own ? (isLocal ? Self.localNote : Self.agentNote) : "")
             StatsProcessList(processes: processes, columns: [.cpu, .memory], isLocal: isLocal, limit: 3)
         }
     }
 
     static let localNote = "This Mac のここでの一覧は、このユーザーのプロセスだけです（macOS はほかのユーザーのプロセスを見せません）。WindowServer などを含む全プロセスは詳細ウィンドウにあります。"
+    static let agentNote = "この Mac のエージェントがここで読むのは、ssh のユーザー自身のプロセスだけです（macOS はほかのユーザーのプロセスを見せません）。全プロセスは詳細ウィンドウにあります。"
 }

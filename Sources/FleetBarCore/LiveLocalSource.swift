@@ -32,6 +32,9 @@ public protocol LocalSource: AnyObject {
     /// run. The only process This Mac's sampler ever starts, and only for
     /// an open detail window.
     func listAllProcesses() async -> String?
+    /// The bytes each of this user's processes has made the disks read and
+    /// write since it started.
+    func processDiskBytes() -> [Int32: DiskCounters]
 }
 
 public extension LocalSource {
@@ -42,6 +45,7 @@ public extension LocalSource {
     func battery() -> BatteryReading? { nil }
     func primaryInterface() -> PrimaryInterface? { nil }
     func listAllProcesses() async -> String? { nil }
+    func processDiskBytes() -> [Int32: DiskCounters] { [:] }
 }
 
 /// This Mac's kernel through Mach host statistics, sysctl, getifaddrs,
@@ -299,6 +303,32 @@ public final class LiveLocalSource: LocalSource {
             }
         }
         return times
+    }
+
+    /// From `proc_pid_rusage`, which answers for this user's processes
+    /// only, as PROC_PIDTASKINFO does.
+    public func processDiskBytes() -> [Int32: DiskCounters] {
+        let uid = UInt32(getuid())
+        let estimate = proc_listpids(UInt32(PROC_UID_ONLY), uid, nil, 0)
+        guard estimate > 0 else { return [:] }
+        var pids = [pid_t](repeating: 0, count: Int(estimate) / MemoryLayout<pid_t>.stride + 64)
+        let filled = pids.withUnsafeMutableBytes { buffer in
+            proc_listpids(UInt32(PROC_UID_ONLY), uid, buffer.baseAddress, Int32(buffer.count))
+        }
+        guard filled > 0 else { return [:] }
+        var bytes: [Int32: DiskCounters] = [:]
+        var info = rusage_info_v2()
+        for pid in pids.prefix(Int(filled) / MemoryLayout<pid_t>.stride) where pid > 0 {
+            let status = withUnsafeMutablePointer(to: &info) { pointer in
+                pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+                    proc_pid_rusage(pid, RUSAGE_INFO_V2, $0)
+                }
+            }
+            if status == 0 {
+                bytes[pid] = DiskCounters(read: info.ri_diskio_bytesread, written: info.ri_diskio_byteswritten)
+            }
+        }
+        return bytes
     }
 
     /// The executable's file name, as ps's `comm` column shows it, and the

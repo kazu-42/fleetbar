@@ -38,6 +38,11 @@ public final class LocalHostSampler: HostSampler {
     private var listing: (table: ProcessTable, time: Double)?
     /// The disks' counters of the last visible round.
     private var diskBaseline: (counters: DiskCounters, time: Double)?
+    /// This user's processes' disk counters of the last detail round.
+    private var ioBaseline: (bytes: [Int32: DiskCounters], time: Double)?
+    /// The busiest of this user's processes by disk traffic a detail window
+    /// lists.
+    public static let processIOLimit = 10
 
     public init(source: any LocalSource = LiveLocalSource()) {
         self.source = source
@@ -69,6 +74,8 @@ public final class LocalHostSampler: HostSampler {
         }
         let gpus = visible ? source.gpus() : []
         let diskIO = visible ? diskRates() : nil
+        let processIO = request.detail ? processDiskRates() : []
+        if !request.detail { ioBaseline = nil }
 
         guard let cpu = source.cpuTicks(), let memory = source.memory() else {
             Self.logger.error("This Mac's CPU or memory statistics could not be read")
@@ -122,7 +129,34 @@ public final class LocalHostSampler: HostSampler {
             reading.battery = source.battery()
             reading.primaryInterface = source.primaryInterface()
         }
+        reading.processIO = processIO
         return .reading(reading)
+    }
+
+    /// This user's busiest processes by disk traffic since the last detail
+    /// round; none in the first.
+    private func processDiskRates() -> [ProcessIOUsage] {
+        let bytes = source.processDiskBytes()
+        let now = source.now()
+        defer { ioBaseline = (bytes, now) }
+        guard let baseline = ioBaseline else { return [] }
+        let elapsed = now - baseline.time
+        guard elapsed >= 0.2, elapsed <= Self.processBaselineLimit else { return [] }
+        let rates = bytes.compactMap { pid, now -> (pid: Int32, read: Double, write: Double)? in
+            // A pid missing before, or whose counters went back (reused),
+            // started inside the interval.
+            let then = baseline.bytes[pid].flatMap { $0.read <= now.read && $0.written <= now.written ? $0 : nil } ?? DiskCounters(read: 0, written: 0)
+            let read = Double(now.read - then.read) / elapsed
+            let write = Double(now.written - then.written) / elapsed
+            return read + write > 0 ? (pid, read, write) : nil
+        }
+        return rates.sorted { ($0.read + $0.write, -$0.pid) > ($1.read + $1.write, -$1.pid) }
+            .prefix(Self.processIOLimit)
+            .compactMap { rate in
+                source.processDetails(pid: rate.pid).map {
+                    ProcessIOUsage(pid: Int(rate.pid), command: $0.command, readBytesPerSecond: rate.read, writeBytesPerSecond: rate.write)
+                }
+            }
     }
 
     /// The first visible round reads the disks' counters before its other

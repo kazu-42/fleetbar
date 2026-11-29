@@ -279,6 +279,36 @@ let ioregListing = """
             listings += 1
             return macProcessListing
         }
+
+        /// pid 7 writes 4 KiB a second; pid 8 does nothing.
+        func processDiskBytes() -> [Int32: DiskCounters] {
+            [7: DiskCounters(read: 0, written: UInt64(clock * 4096)), 8: DiskCounters(read: 10, written: 10)]
+        }
+    }
+
+    @Test func onlyADetailRoundListsTheProcessesDiskTraffic() async throws {
+        let mac = CountingMac()
+        let sampler = LocalHostSampler(source: mac)
+        _ = await sampler.sample(RoundRequest(processes: false, detail: true))
+        mac.clock += 2
+        guard case let .reading(first) = await sampler.sample(RoundRequest(processes: false, detail: true)) else {
+            Issue.record("expected a reading")
+            return
+        }
+        #expect(first.processIO == [ProcessIOUsage(pid: 7, command: "own", readBytesPerSecond: 0, writeBytesPerSecond: 4096)])
+        // The popover alone reads none, and the next detail round starts over.
+        mac.clock += 2
+        guard case let .reading(popover) = await sampler.sample(RoundRequest(processes: true)) else {
+            Issue.record("expected a reading")
+            return
+        }
+        #expect(popover.processIO.isEmpty)
+        mac.clock += 2
+        guard case let .reading(again) = await sampler.sample(RoundRequest(processes: true, detail: true)) else {
+            Issue.record("expected a reading")
+            return
+        }
+        #expect(again.processIO.isEmpty)
     }
 
     @Test func detailRoundsListEveryProcessAtMostEveryFiveSeconds() async throws {

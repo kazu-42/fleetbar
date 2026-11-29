@@ -102,7 +102,7 @@ struct AgentSettings: View {
                 .font(.caption)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .help(card.agentStatus.map(AgentPath.description) ?? "")
+                .help(card.agentStatus.map(AgentPath.help) ?? "")
             }
         }
     }
@@ -128,9 +128,18 @@ enum AgentPath {
     /// The detail window's 「取得方法」.
     static func description(_ status: AgentStatus) -> String {
         switch status {
-        case let .inUse(version): "fleetbar-agent \(version)（ssh のチャネルで常駐、ラウンドごとのコマンド起動なし）"
-        case .off: "ssh（MachineStatus）· エージェントはオフ"
-        default: "ssh（MachineStatus）· エージェント: \(status.summary)"
+        case let .inUse(version): "エージェント \(version)（ssh 上で常駐）"
+        case .off: "MachineStatus（ssh）、エージェントはオフ"
+        default: "MachineStatus（ssh）、エージェント: \(status.summary)"
+        }
+    }
+
+    /// The same in full, for its tooltip.
+    static func help(_ status: AgentStatus) -> String {
+        switch status {
+        case let .inUse(version): "fleetbar-agent \(version) を ssh のチャネルで常駐させて読んでいます。ラウンドごとにコマンドを起動しません。"
+        case .off: "エージェントはオフです（ポップオーバーの設定）。MachineStatus のコマンドで読んでいます。"
+        default: "エージェント: \(status.summary)。そのあいだは MachineStatus のコマンドで読んでいます。"
         }
     }
 }

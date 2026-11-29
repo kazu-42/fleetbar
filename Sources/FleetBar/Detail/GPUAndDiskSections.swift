@@ -118,6 +118,9 @@ struct DiskSection: View {
                     )
                 }
             }
+            if let processes = detail.reading?.processIO, !processes.isEmpty || DiskSection.readsProcessIO(detail) {
+                ProcessIOTable(processes: processes)
+            }
             PaneSection(title: "ボリューム", note: "擬似ファイルシステムと macOS のシステムボリュームは除外") {
                 if disks.isEmpty {
                     Text("ボリュームの値はまだありません。").font(.system(size: 12)).foregroundStyle(.secondary)
@@ -130,6 +133,84 @@ struct DiskSection: View {
                 }
             }
         }
+    }
+}
+
+extension DiskSection {
+    /// This Mac and the servers read by an agent count each of this user's
+    /// processes' disk traffic; MachineStatus's commands do not.
+    static func readsProcessIO(_ detail: HostDetail) -> Bool {
+        detail.host.isLocal || detail.agentStatus?.isInUse == true
+    }
+}
+
+/// This user's busiest processes by disk traffic over the last round.
+struct ProcessIOTable: View {
+    let processes: [ProcessIOUsage]
+    @State private var sortOrder: [KeyPathComparator<ProcessIOUsage>] = []
+
+    private static let defaultOrder = [KeyPathComparator(\ProcessIOUsage.total, order: .reverse)]
+
+    var body: some View {
+        PaneSection(title: "プロセスごとの読み書き（自分のプロセス）", note: "直近のラウンドでディスクを読み書きした、このユーザーのプロセス。ほかのユーザーのものは root なしでは読めません") {
+            if processes.isEmpty {
+                Text("直近のラウンドでディスクを読み書きした自分のプロセスはありません。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            } else {
+                DetailTable(
+                    rows: processes.sorted(using: sortOrder.isEmpty ? Self.defaultOrder : sortOrder),
+                    columns: [
+                        .init(title: "プロセス", comparator: KeyPathComparator(\ProcessIOUsage.command)) { AnyView(Text($0.command).lineLimit(1).truncationMode(.middle)) },
+                        .init(title: "PID", width: 70, alignment: .trailing, comparator: KeyPathComparator(\ProcessIOUsage.pid)) { AnyView(Text(String($0.pid)).monospacedDigit().foregroundStyle(.secondary)) },
+                        .init(title: "読み込み", width: 96, alignment: .trailing, comparator: KeyPathComparator(\ProcessIOUsage.readBytesPerSecond), firstOrder: .reverse) {
+                            AnyView(Text(Format.rate(Int($0.readBytesPerSecond.rounded()))).monospacedDigit())
+                        },
+                        .init(title: "書き込み", width: 96, alignment: .trailing, comparator: KeyPathComparator(\ProcessIOUsage.writeBytesPerSecond), firstOrder: .reverse) {
+                            AnyView(Text(Format.rate(Int($0.writeBytesPerSecond.rounded()))).monospacedDigit())
+                        },
+                    ],
+                    sortOrder: $sortOrder,
+                    defaultOrder: Self.defaultOrder
+                )
+            }
+        }
+    }
+}
+
+extension ProcessIOUsage {
+    /// Bytes read and written per second.
+    var total: Double { readBytesPerSecond + writeBytesPerSecond }
+}
+
+/// The sensors pane: each temperature an agent reads, by chip.
+struct SensorsSection: View {
+    let detail: HostDetail
+
+    var body: some View {
+        let sensors = detail.reading?.temperatures ?? []
+        VStack(alignment: .leading, spacing: 14) {
+            if sensors.isEmpty {
+                ContentUnavailableView("温度センサーはありません", systemImage: StatsModule.sensors.symbol)
+            } else {
+                PaneSection(title: "温度", note: "Linux の hwmon（/sys/class/hwmon）から、root なしで読めるもの。詳細ウィンドウを開いている間だけ読みます") {
+                    DetailTable(
+                        rows: Array(sensors.enumerated()),
+                        columns: [
+                            .init(title: "チップ", width: 140) { AnyView(Text($0.element.chip).foregroundStyle(.secondary)) },
+                            .init(title: "センサー") { AnyView(Text($0.element.label)) },
+                            .init(title: "温度", width: 90, alignment: .trailing) { AnyView(Text(Self.celsius($0.element.celsius)).monospacedDigit()) },
+                        ],
+                        sortOrder: .constant([])
+                    )
+                    .frame(maxWidth: 520)
+                }
+            }
+        }
+    }
+
+    static func celsius(_ value: Double) -> String {
+        String(format: "%.1f °C", value)
     }
 }
 

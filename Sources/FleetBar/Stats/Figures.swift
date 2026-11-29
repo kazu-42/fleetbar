@@ -8,6 +8,8 @@ enum StatsModule: String, CaseIterable, Identifiable, Hashable {
     case memory
     case disk
     case network
+    /// Temperatures a server's agent reads without root (hwmon).
+    case sensors
     case battery
 
     var id: String { rawValue }
@@ -19,6 +21,7 @@ enum StatsModule: String, CaseIterable, Identifiable, Hashable {
         case .memory: "メモリ"
         case .disk: "ディスク"
         case .network: "ネットワーク"
+        case .sensors: "センサー"
         case .battery: "バッテリー"
         }
     }
@@ -31,6 +34,7 @@ enum StatsModule: String, CaseIterable, Identifiable, Hashable {
         case .memory: "memorychip"
         case .disk: "opticaldiscdrive"
         case .network: "network"
+        case .sensors: "thermometer.medium"
         case .battery: "battery.100"
         }
     }
