@@ -88,9 +88,32 @@ enum Figures {
         return rows
     }
 
-    /// The logical cores, and of each kind when the chip has kinds.
+    /// The logical cores, and how many of each kind the chip has.
     static func cpuCores(_ reading: HostReading) -> [Figure] {
-        reading.cores.map { [Figure(label: "論理コア", value: "\($0)")] } ?? []
+        var rows = reading.cores.map { [Figure(label: "論理コア", value: "\($0)")] } ?? []
+        if let levels = coreLevels(reading) {
+            rows.append(Figure(label: "構成", value: levels, help: "macOS の性能レベル（hw.perflevel）ごとのコア数"))
+        }
+        return rows
+    }
+
+    /// "8 高性能 • 4 高効率", as Stats writes the clusters; nil without
+    /// performance levels (Intel, Linux).
+    static func coreLevels(_ reading: HostReading) -> String? {
+        guard !reading.coreLevels.isEmpty else { return nil }
+        return reading.coreLevels.map { "\($0.logicalCores) \($0.kind.shortLabel)" }.joined(separator: " • ")
+    }
+
+    /// The use of each kind of core, as Stats' E-cores and P-cores rows;
+    /// empty without per-core values and levels.
+    static func cpuKinds(_ reading: HostReading) -> [Figure] {
+        let kinds = reading.coreKinds
+        guard !kinds.isEmpty else { return [] }
+        return [CoreKind.efficiency, .performance, .super].compactMap { kind in
+            CoreLevels.usage(of: kind, coreUsage: reading.coreUsage, kinds: kinds).map {
+                Figure(color: StatsPalette.core(kind), label: kind.label, value: StatsFormat.percent($0), help: "\(kind.label)の平均使用率")
+            }
+        }
     }
 
     /// The load averages, and per core when the core count is known.
@@ -154,6 +177,50 @@ enum Figures {
         ]
     }
 
+    /// Write (red) and read (blue) now, as Stats' disk portal shows them.
+    static func diskRates(_ io: DiskIO?) -> [Figure] {
+        [
+            Figure(color: StatsPalette.write, label: "書き込み", value: io.map { Format.rate(Int($0.writeBytesPerSecond.rounded())) } ?? "—"),
+            Figure(color: StatsPalette.read, label: "読み込み", value: io.map { Format.rate(Int($0.readBytesPerSecond.rounded())) } ?? "—"),
+        ]
+    }
+
+    static func diskTotals(_ io: DiskIO) -> [Figure] {
+        [
+            Figure(label: "書き込みの合計", value: Format.bytes(io.totalWritten), help: "起動してからすべてのディスクに書き込んだ量"),
+            Figure(label: "読み込みの合計", value: Format.bytes(io.totalRead), help: "起動してからすべてのディスクから読み込んだ量"),
+        ]
+    }
+
+    // MARK: Battery
+
+    /// Stats' status: charging, charged, on hold (the adapter is in but
+    /// macOS holds the charge) or discharging.
+    static func batteryState(_ battery: BatteryReading) -> String {
+        if battery.isCharging { return "充電中" }
+        if battery.isCharged { return "充電済み" }
+        return battery.onAC ? "充電を保留中" : "放電中"
+    }
+
+    static func battery(_ battery: BatteryReading, compact: Bool = false) -> [Figure] {
+        var rows = [
+            Figure(label: "残量", value: StatsFormat.ring(battery.level)),
+            Figure(label: "状態", value: batteryState(battery)),
+        ]
+        if !compact {
+            rows.append(Figure(label: "電源", value: battery.onAC ? "電源アダプタ" : "バッテリー"))
+            let remaining = battery.minutesRemaining.map { String(format: "%d:%02d", $0 / 60, $0 % 60) }
+            rows.append(Figure(label: battery.isCharging ? "充電完了まで" : "残り時間", value: remaining ?? (battery.onAC && !battery.isCharging ? "—" : "計算中")))
+        }
+        if let health = battery.health {
+            rows.append(Figure(label: "最大容量", value: "\(health)%", help: "満充電で蓄えられる量の、設計容量に対する割合"))
+        }
+        if !compact, let cycles = battery.cycles {
+            rows.append(Figure(label: "充放電回数", value: "\(cycles)"))
+        }
+        return rows
+    }
+
     // MARK: GPU
 
     static func gpu(_ gpu: GPUReading, compact: Bool = false) -> [Figure] {
@@ -176,15 +243,26 @@ enum Figures {
 
     // MARK: Network
 
+    /// The interface, whether it is up and its address; latency and jitter
+    /// of the rounds for a server.
+    static func interface(_ reading: HostReading?, answered: Bool, latency: LatencySummary?, isLocal: Bool) -> [Figure] {
+        var rows: [Figure] = []
+        let busiest = reading?.interfaces.filter(\.isPhysical).max { $0.receive + $0.transmit < $1.receive + $1.transmit }
+        rows.append(Figure(label: "インターフェース", value: reading?.primaryInterface?.name ?? busiest?.device ?? "—"))
+        if let address = reading?.primaryInterface?.localAddress {
+            rows.append(Figure(label: "ローカル IP", value: address))
+        }
+        if !isLocal, let latency {
+            rows.append(Figure(label: "レイテンシ", value: String(format: "%.0f ms", latency.latency * 1_000), help: "この期間のラウンドの平均往復時間（ssh のコマンドの処理を含みます）"))
+            rows.append(Figure(label: "ジッター", value: latency.jitter.map { String(format: "%.0f ms", $0 * 1_000) } ?? "—", help: "連続するラウンドの往復時間の差の平均"))
+        }
+        return rows
+    }
+
     static func traffic(_ reading: HostReading) -> [Figure] {
         [
             Figure(color: StatsPalette.upload, label: "送信", value: reading.transmitBytesPerSecond.map(Format.rate) ?? "—"),
             Figure(color: StatsPalette.download, label: "受信", value: reading.receiveBytesPerSecond.map(Format.rate) ?? "—"),
         ]
     }
-}
-
-extension HostReading {
-    /// The kind of each logical core; none known yet.
-    var coreKinds: [CoreKind] { [] }
 }

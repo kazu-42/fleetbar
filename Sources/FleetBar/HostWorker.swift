@@ -10,6 +10,9 @@ struct HostCard: Identifiable, Equatable {
     var cpuHistory: [Double]
     /// Down and up of the last rounds, oldest first, in bytes per second.
     var networkHistory: [NetworkPoint]
+    /// Read and write of the last rounds, oldest first; nil where a round
+    /// did not read the disks.
+    var diskHistory: [DiskPoint] = []
     /// Whether each of the last rounds answered, oldest first.
     var answered: [Bool]
     var consecutiveFailures: Int
@@ -22,6 +25,11 @@ struct HostCard: Identifiable, Equatable {
 struct NetworkPoint: Equatable {
     var receive: Double
     var transmit: Double
+}
+
+struct DiskPoint: Equatable {
+    var read: Double?
+    var write: Double?
 }
 
 /// What a host's detail window shows. Published only while one of its
@@ -145,6 +153,7 @@ final class HostWorker {
             reading: reading,
             cpuHistory: recent.compactMap(\.cpu),
             networkHistory: recent.map { NetworkPoint(receive: $0.receive ?? 0, transmit: $0.transmit ?? 0) },
+            diskHistory: recent.map { DiskPoint(read: $0.diskRead, write: $0.diskWrite) },
             answered: history.samples.suffix(Self.connectivityLength).map(\.answered),
             consecutiveFailures: consecutiveFailures,
             lastAttempt: lastAttempt

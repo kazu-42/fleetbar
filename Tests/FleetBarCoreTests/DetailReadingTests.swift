@@ -211,10 +211,19 @@ let ioregListing = """
     @Test func theCardProbeListsOnlyTheBusiestAndTheDetailProbeMore() {
         let card = RemoteProbeScripts.card
         let detail = RemoteProbeScripts.detail
-        #expect(card.contains("--sort=-pcpu") && card.contains("args") && !card.contains("--sort=-rss") && !card.contains("ioreg"))
-        #expect(detail.contains("--sort=-rss") && detail.contains("ioreg -r -d 1 -w 0 -c IOAccelerator") && detail.contains("command -m"))
+        #expect(card.contains("--sort=-pcpu") && card.contains("args") && !card.contains("--sort=-rss") && !card.contains("command -m"))
+        #expect(detail.contains("--sort=-rss") && detail.contains("command -m"))
+        // The popover shows the GPU and the disks too.
+        for script in [card, detail] {
+            #expect(script.contains("ioreg -r -d 1 -w 0 -c IOAccelerator"))
+            #expect(script.contains("ioreg -r -d 1 -w 0 -c IOBlockStorageDriver") && script.contains("cat /proc/diskstats"))
+            // What never changes is read only in a connection's first probe.
+            #expect(!script.contains("perflevel") && !script.contains("route"))
+        }
+        let first = RemoteProbeScripts.first
+        #expect(first.contains("sysctl hw.perflevel$l") && first.contains("route -n get default") && first.contains("ip -o -4 route show default"))
         // One line, so csh can take it inside quotes.
-        #expect(!card.contains("\n") && !detail.contains("\n"))
+        #expect(!card.contains("\n") && !detail.contains("\n") && !first.contains("\n"))
     }
 }
 
@@ -312,7 +321,7 @@ let ioregListing = """
         #expect(mac.listings == 2)
     }
 
-    @Test func popoverRoundsNeitherListNorReadTheGPU() async throws {
+    @Test func popoverRoundsReadTheGPUButNeverList() async throws {
         let mac = CountingMac()
         let sampler = LocalHostSampler(source: mac)
         _ = await sampler.sample(RoundRequest(processes: true))
@@ -321,9 +330,18 @@ let ioregListing = """
             Issue.record("expected a reading")
             return
         }
+        // The popover shows the GPU; only the detail window lists with ps.
         #expect(mac.listings == 0)
-        #expect(mac.gpuReads == 0)
-        #expect(reading.gpus.isEmpty)
+        #expect(mac.gpuReads == 2)
+        #expect(!reading.gpus.isEmpty)
+        // Closed rounds read no GPU.
+        mac.clock += 30
+        guard case let .reading(closed) = await sampler.sample(RoundRequest(processes: false)) else {
+            Issue.record("expected a reading")
+            return
+        }
+        #expect(mac.gpuReads == 2)
+        #expect(closed.gpus.isEmpty)
         let table = try #require(reading.processTable)
         #expect(!table.allUsers)
         #expect(table.byMemory.first?.residentBytes == Double(1 << 20))
@@ -366,9 +384,9 @@ let ioregListing = """
             try await Task.sleep(for: .milliseconds(300))
             _ = await sampler.sample(RoundRequest(processes: true))
             #expect(launches.withLock { $0 }.isEmpty)
-            let result = await sampler.sample(RoundRequest(processes: true, detail: true))
-            guard case let .reading(reading) = result else {
-                Issue.record("expected a reading, got \(result)")
+            // Detail rounds within five seconds of each other share one ps.
+            guard let reading = await localReading(sampler, RoundRequest(processes: true, detail: true)) else {
+                Issue.record("expected a reading")
                 return
             }
             #expect(reading.processTable?.allUsers == true)

@@ -20,6 +20,10 @@ actor FakeLinuxServer {
         down = value
     }
 
+    func setProbeOutput(_ value: String) {
+        probeOutput = value
+    }
+
     func respond(to command: String) -> String {
         commands.append(command)
         if down { return "" }

@@ -20,6 +20,14 @@ public protocol LocalSource: AnyObject {
     /// The tick counters of each logical CPU.
     func coreTicks() -> [CPUTicks]
     func gpus() -> [GPUReading]
+    /// The CPU's performance levels, fastest first; empty without them.
+    func coreLevels() -> [CoreLevel]
+    /// The bytes every disk has read and written since boot.
+    func diskCounters() -> DiskCounters?
+    /// The internal battery; nil without one.
+    func battery() -> BatteryReading?
+    /// The interface the Mac reaches the network through.
+    func primaryInterface() -> PrimaryInterface?
     /// `ps` output listing every user's processes, or nil when it could not
     /// run. The only process This Mac's sampler ever starts, and only for
     /// an open detail window.
@@ -29,6 +37,10 @@ public protocol LocalSource: AnyObject {
 public extension LocalSource {
     func coreTicks() -> [CPUTicks] { [] }
     func gpus() -> [GPUReading] { [] }
+    func coreLevels() -> [CoreLevel] { [] }
+    func diskCounters() -> DiskCounters? { nil }
+    func battery() -> BatteryReading? { nil }
+    func primaryInterface() -> PrimaryInterface? { nil }
     func listAllProcesses() async -> String? { nil }
 }
 
@@ -159,6 +171,38 @@ public final class LiveLocalSource: LocalSource {
 
     public func gpus() -> [GPUReading] {
         AppleGPU.current()
+    }
+
+    /// Read once: the levels do not change while the Mac runs.
+    private static let levels: [CoreLevel] = {
+        var count: Int32 = 0
+        guard sysctlValue("hw.nperflevels", &count), count > 1 else { return [] }
+        var names: [Int: String] = [:]
+        var counts: [Int: Int] = [:]
+        for level in 0 ..< Int(count) {
+            var cores: Int32 = 0
+            if sysctlValue("hw.perflevel\(level).logicalcpu", &cores) {
+                counts[level] = Int(cores)
+            }
+            names[level] = sysctlString("hw.perflevel\(level).name")
+        }
+        return CoreLevels.levels(names: names, counts: counts)
+    }()
+
+    public func coreLevels() -> [CoreLevel] {
+        Self.levels
+    }
+
+    public func diskCounters() -> DiskCounters? {
+        LocalDevices.diskCounters()
+    }
+
+    public func battery() -> BatteryReading? {
+        LocalDevices.battery()
+    }
+
+    public func primaryInterface() -> PrimaryInterface? {
+        LocalDevices.primaryInterface()
     }
 
     /// Every user's processes, which only setuid-root ps can see. Its
@@ -361,6 +405,15 @@ public final class LiveLocalSource: LocalSource {
             sysctlbyname(name, buffer.baseAddress, &size, nil, 0)
         }
         return status == 0 && size == MemoryLayout<Value>.size
+    }
+
+    /// A string sysctl value; nil when the name does not exist.
+    private static func sysctlString(_ name: String) -> String? {
+        var size = 0
+        guard sysctlbyname(name, nil, &size, nil, 0) == 0, size > 0 else { return nil }
+        var buffer = [CChar](repeating: 0, count: size)
+        guard sysctlbyname(name, &buffer, &size, nil, 0) == 0 else { return nil }
+        return string(buffer)
     }
 
     /// A NUL-terminated C string in `buffer`, or all of it without a NUL.

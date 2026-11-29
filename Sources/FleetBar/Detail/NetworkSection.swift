@@ -24,7 +24,44 @@ struct NetworkSection: View {
                 )
             }
             ConnectionHistory(samples: samples, span: span, isLocal: detail.host.isLocal)
+            details
             interfaces
+        }
+    }
+
+    /// Stats' interface section: the interface and whether it is up, its
+    /// address, the traffic since FleetBar started and, for a server, the
+    /// latency and jitter of the rounds.
+    private var details: some View {
+        let answered = detail.consecutiveFailures == 0 && detail.reading != nil
+        let physical = (detail.reading?.interfaces ?? []).filter(\.isPhysical).map(\.device)
+        let totals = physical.reduce(InterfaceTotal()) { sum, device in
+            let total = detail.history.interfaceTotals[device] ?? InterfaceTotal()
+            return InterfaceTotal(received: sum.received + total.received, sent: sum.sent + total.sent)
+        }
+        let rows = Figures.interface(
+            detail.reading,
+            answered: answered,
+            latency: LatencySummary.of(samples),
+            isLocal: detail.host.isLocal
+        )
+        return PaneSection(
+            title: "詳細",
+            note: detail.host.isLocal ? "外部のサービスに問い合わせる公開 IP は表示しません" : "レイテンシとジッターはこの期間のラウンドの往復時間から（外部のサービスには問い合わせません）"
+        ) {
+            HStack(alignment: .top, spacing: 28) {
+                VStack(spacing: 0) {
+                    let isUp = detail.reading?.primaryInterface?.isUp ?? answered
+                    StatsChipRow(label: "状態", chip: isUp ? "UP" : "DOWN", ok: isUp)
+                    FigureList(figures: rows)
+                }
+                .frame(maxWidth: 320)
+                VStack(spacing: 0) {
+                    StatsRow(color: StatsPalette.upload, label: "送信の合計", value: Format.bytes(totals.sent), help: "FleetBar の起動後に物理インターフェースで送った量")
+                    StatsRow(color: StatsPalette.download, label: "受信の合計", value: Format.bytes(totals.received), help: "FleetBar の起動後に物理インターフェースで受けた量")
+                }
+                .frame(maxWidth: 320)
+            }
         }
     }
 
@@ -97,13 +134,14 @@ struct NetworkDashboard: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            rate(reading.receiveBytesPerSecond, name: "ダウンロード", color: StatsPalette.download)
-            rate(reading.transmitBytesPerSecond, name: "アップロード", color: StatsPalette.upload)
+            Self.rate(reading.receiveBytesPerSecond, name: "ダウンロード", color: StatsPalette.download)
+            Self.rate(reading.transmitBytesPerSecond, name: "アップロード", color: StatsPalette.upload)
         }
         .frame(height: 70)
     }
 
-    private func rate(_ value: Int?, name: String, color: Color) -> some View {
+    /// A rate in large type over a coloured dot and its name.
+    static func rate(_ value: Int?, name: String, color: Color) -> some View {
         let parts = Self.split(value.map(Format.rate) ?? "— B/s")
         return VStack(spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 3) {

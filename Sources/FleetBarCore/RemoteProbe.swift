@@ -11,24 +11,50 @@ enum RemoteProbe {
 
     enum Mode: Sendable, Equatable {
         /// The open popover: the busiest processes with their command lines,
-        /// for names a person can recognise.
-        case card
-        /// An open detail window: also the processes by memory and, on a
+        /// for names a person can recognise, the disks' counters and, on a
         /// Mac, the GPU.
+        case card
+        /// An open detail window: also the processes by memory.
         case detail
     }
 
+    /// What a connection reads once, in its first probe: the CPU's
+    /// performance levels (a Mac) and the interface it reaches the network
+    /// through.
+    struct Once: OptionSet, Sendable {
+        let rawValue: Int
+        static let levels = Once(rawValue: 1)
+        static let interface = Once(rawValue: 2)
+    }
+
     /// One line of POSIX sh, so every login shell can run it wrapped.
-    static func script(_ mode: Mode) -> String {
+    static func script(_ mode: Mode, once: Once = []) -> String {
         let rows = mode == .detail ? 19 : 8
-        var darwin = [section("cpu"), "ps -Ao pid,user,pcpu,pmem,rss,etime,command -r -ww | head -\(rows)"]
-        var linux = [section("cpu"), "ps -eo pid,user,pcpu,pmem,rss,etimes,args --sort=-pcpu -ww | head -\(rows)"]
+        var darwin = [
+            section("cpu"), "ps -Ao pid,user,pcpu,pmem,rss,etime,command -r -ww | head -\(rows)",
+            section("gpu"), "ioreg -r -d 1 -w 0 -c IOAccelerator | grep -E '^[ |+-]*\\+-o|\"(PerformanceStatistics|model|gpu-core-count)\" = '",
+            section("disk"), "ioreg -r -d 1 -w 0 -c IOBlockStorageDriver | grep '\"Statistics\" = '",
+        ]
+        var linux = [
+            section("cpu"), "ps -eo pid,user,pcpu,pmem,rss,etimes,args --sort=-pcpu -ww | head -\(rows)",
+            section("disk"), "cat /proc/diskstats",
+        ]
         if mode == .detail {
-            darwin += [
-                section("mem"), "ps -Ao pid,user,pcpu,pmem,rss,etime,command -m -ww | head -\(rows)",
-                section("gpu"), "ioreg -r -d 1 -w 0 -c IOAccelerator | grep -E '^[ |+-]*\\+-o|\"(PerformanceStatistics|model|gpu-core-count)\" = '",
-            ]
+            darwin += [section("mem"), "ps -Ao pid,user,pcpu,pmem,rss,etime,command -m -ww | head -\(rows)"]
             linux += [section("mem"), "ps -eo pid,user,pcpu,pmem,rss,etimes,args --sort=-rss -ww | head -\(rows)"]
+        }
+        if once.contains(.levels) {
+            darwin += [section("levels"), "for l in 0 1 2; do sysctl hw.perflevel$l 2>/dev/null; done"]
+        }
+        if once.contains(.interface) {
+            darwin += [
+                section("net"),
+                "i=$(route -n get default 2>/dev/null | awk '/interface:/{print $2; exit}'); echo \"$i $(ipconfig getifaddr \"$i\" 2>/dev/null)\"",
+            ]
+            linux += [
+                section("net"),
+                "i=$(ip -o -4 route show default 2>/dev/null | awk '{for(n=1;n<NF;n++) if($n==\"dev\"){print $(n+1); exit}}'); echo \"$i $(ip -o -4 addr show dev \"$i\" scope global 2>/dev/null | awk '{print $4; exit}')\"",
+            ]
         }
         return "LC_ALL=C; export LC_ALL; echo '\(marker)'; if [ \"$(uname -s)\" = Darwin ]; then "
             + darwin.joined(separator: "; ")
@@ -39,8 +65,8 @@ enum RemoteProbe {
 
     /// The probe wrapped like MachineStatus's commands, for any login
     /// shell, to follow the monitor command after `;`.
-    static func command(_ mode: Mode) -> String {
-        "/bin/sh -c '" + script(mode).replacingOccurrences(of: "'", with: "'\\''") + "'"
+    static func command(_ mode: Mode, once: Once = []) -> String {
+        "/bin/sh -c '" + script(mode, once: once).replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     private static func section(_ name: String) -> String {
@@ -96,7 +122,7 @@ enum RemoteProbe {
             date: reading.date,
             allUsers: true
         )
-        if mode == .detail, let gpu = sections["gpu"] {
+        if let gpu = sections["gpu"] {
             let gpus = AppleGPU.parse(gpu)
             if !gpus.isEmpty { reading.gpus = gpus }
         }
@@ -107,4 +133,6 @@ enum RemoteProbe {
 public enum RemoteProbeScripts {
     public static var card: String { RemoteProbe.script(.card) }
     public static var detail: String { RemoteProbe.script(.detail) }
+    /// A connection's first probe, which also reads what never changes.
+    public static var first: String { RemoteProbe.script(.card, once: [.levels, .interface]) }
 }

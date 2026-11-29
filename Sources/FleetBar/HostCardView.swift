@@ -21,9 +21,12 @@ struct HostColumnView: View {
                 }
                 MemoryPortal(reading: reading) { open(.memory) }
                 if let disk = reading.disks.first {
-                    DiskPortal(disk: disk) { open(.disk) }
+                    DiskPortal(disk: disk, io: reading.diskIO, history: card.diskHistory) { open(.disk) }
                 }
                 NetworkPortal(reading: reading, history: card.networkHistory, answered: card.answered, isLocal: card.host.isLocal) { open(.network) }
+                if let battery = reading.battery {
+                    BatteryPortal(battery: battery) { open(.battery) }
+                }
             } else {
                 Text(card.consecutiveFailures > 0 ? "接続できません" : "取得中…")
                     .font(.system(size: 12))

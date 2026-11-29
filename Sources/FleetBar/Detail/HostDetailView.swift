@@ -107,9 +107,9 @@ struct HostDetailView: View {
             case .gpu:
                 GPUSection(detail: detail, samples: samples, span: span)
             case .disk:
-                DiskSection(detail: detail)
+                DiskSection(detail: detail, samples: samples, span: span)
             case .battery:
-                EmptyView()
+                BatterySection(detail: detail)
             }
         }
         .padding(16)
@@ -117,10 +117,15 @@ struct HostDetailView: View {
     }
 }
 
-/// The modules a host's detail window offers.
+/// The modules a host's detail window offers: the battery only where the
+/// host has one (This Mac).
 enum DetailModules {
     static func shown(for detail: HostDetail) -> [StatsModule] {
-        [.cpu, .gpu, .memory, .disk, .network]
+        var modules: [StatsModule] = [.cpu, .gpu, .memory, .disk, .network]
+        if detail.reading?.battery != nil {
+            modules.append(.battery)
+        }
+        return modules
     }
 }
 

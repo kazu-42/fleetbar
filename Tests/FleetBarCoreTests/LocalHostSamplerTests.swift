@@ -387,9 +387,8 @@ private final class FakeMac: LocalSource {
         try await ProcessRunner.$launchObserver.withValue({ launches.record($0) }) {
             #expect(await sampler.sample(RoundRequest(processes: false)) == .baseline)
             try await Task.sleep(for: .milliseconds(300))
-            let result = await sampler.sample(RoundRequest(processes: true))
-            guard case .reading = result else {
-                Issue.record("the second round must read, got \(result)")
+            guard await localReading(sampler, RoundRequest(processes: true)) != nil else {
+                Issue.record("the second round must read")
                 return
             }
             _ = await sampler.sample(RoundRequest(processes: false))

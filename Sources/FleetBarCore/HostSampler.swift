@@ -45,9 +45,17 @@ public protocol HostSampler: AnyObject {
 /// come from command lines and a detail window gets its extra figures
 /// without another ssh process.
 public final class RemoteHostSampler: HostSampler {
+    /// Disk counters older than this are not differenced: the rate over a
+    /// long gap says little about now.
+    static let diskBaselineLimit = 30.0
+
     private let sampler = ServerStatusSampler()
     private let runner: ServerStatusSampler.Runner
     private var cores: Int?
+    // What a connection reads once; nil until its first probe answers.
+    private var coreLevels: [CoreLevel]?
+    private var interface: PrimaryInterface??
+    private var diskBaseline: (counters: DiskCounters, date: Date)?
 
     public init(runner: @escaping ServerStatusSampler.Runner) {
         self.runner = runner
@@ -55,14 +63,17 @@ public final class RemoteHostSampler: HostSampler {
 
     public func sample(_ request: RoundRequest) async -> RoundResult {
         let mode: RemoteProbe.Mode? = request.detail ? .detail : (request.processes ? .card : nil)
+        var once: RemoteProbe.Once = []
+        if coreLevels == nil { once.insert(.levels) }
+        if interface == nil { once.insert(.interface) }
         let probeOutput = OSAllocatedUnfairLock<String?>(initialState: nil)
         let base = runner
         let run: ServerStatusSampler.Runner = if let mode {
-            { command in
+            { [once] command in
                 // Only the monitor script carries the probe; MachineStatus's
                 // GPU probe and the core count run as they are.
                 guard command.contains("RAYON_KERNEL") else { return await base(command) }
-                let (monitor, probe) = RemoteProbe.split(await base(command + " ; " + RemoteProbe.command(mode)))
+                let (monitor, probe) = RemoteProbe.split(await base(command + " ; " + RemoteProbe.command(mode, once: once)))
                 probeOutput.withLock { $0 = probe }
                 return monitor
             }
@@ -72,11 +83,50 @@ public final class RemoteHostSampler: HostSampler {
         var cores = cores
         var result = await sampleRound(sampler, cores: &cores, runner: run)
         self.cores = cores
-        if case var .reading(reading) = result, let mode, let probe = probeOutput.withLock({ $0 }) {
-            RemoteProbe.apply(probe, to: &reading, mode: mode)
+        switch result {
+        case .empty:
+            // A new connection reads everything again.
+            coreLevels = nil
+            interface = nil
+            diskBaseline = nil
+        case var .reading(reading):
+            if let mode, let probe = probeOutput.withLock({ $0 }) {
+                RemoteProbe.apply(probe, to: &reading, mode: mode)
+                applyExtras(RemoteProbe.sections(probe), to: &reading)
+            } else {
+                diskBaseline = nil
+            }
             result = .reading(reading)
+        case .baseline:
+            break
         }
         return result
+    }
+
+    /// The probe's performance levels, interface and disk counters.
+    private func applyExtras(_ sections: [String: String], to reading: inout HostReading) {
+        if let levels = sections["levels"] {
+            coreLevels = CoreLevels.parse(levels)
+        } else if reading.kernel == "Linux" {
+            coreLevels = []
+        }
+        if let line = sections["net"] {
+            interface = .some(PrimaryInterface.parse(line))
+        }
+        reading.coreLevels = coreLevels ?? []
+        reading.primaryInterface = interface ?? nil
+        let counters = sections["disk"].flatMap { reading.kernel == "Linux" ? DiskStats.parseLinux($0) : DiskStats.parseIOReg($0) }
+        if let counters {
+            if let baseline = diskBaseline {
+                let elapsed = reading.date.timeIntervalSince(baseline.date)
+                if elapsed <= Self.diskBaselineLimit {
+                    reading.diskIO = DiskIO.between(baseline.counters, counters, elapsed: elapsed)
+                }
+            }
+            diskBaseline = (counters, reading.date)
+        } else {
+            diskBaseline = nil
+        }
     }
 }
 

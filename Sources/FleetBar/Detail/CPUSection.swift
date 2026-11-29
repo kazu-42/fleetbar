@@ -66,7 +66,7 @@ struct CPUSection: View {
                 .help("CPU 使用率。赤がシステム、青がユーザー")
             VStack(spacing: 0) {
                 StatsSectionTitle("詳細")
-                FigureList(figures: Figures.cpuShares(reading, full: true) + Figures.cpuCores(reading) + [
+                FigureList(figures: Figures.cpuShares(reading, full: true) + Figures.cpuKinds(reading) + Figures.cpuCores(reading) + [
                     Figure(label: "起動してからの時間", value: Format.uptime(reading.uptimeSeconds)),
                 ])
             }
@@ -173,6 +173,16 @@ extension CoreKind {
         case .performance: "高性能コア"
         case .super: "スーパーコア"
         case .other: "コア"
+        }
+    }
+
+    /// As Stats writes the clusters ("4 efficiency • 8 performance").
+    var shortLabel: String {
+        switch self {
+        case .efficiency: "高効率"
+        case .performance: "高性能"
+        case .super: "スーパー"
+        case .other: "その他"
         }
     }
 }

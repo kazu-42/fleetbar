@@ -31,7 +31,7 @@ enum Screenshots {
         var written = [write(overview, width: overviewWidth, to: directory.appending(path: "overview.png"))]
 
         let modules: [(StatsModule, SampleHost)] = [
-            (.cpu, mac), (.memory, mac), (.network, server), (.gpu, mac), (.disk, mac),
+            (.cpu, mac), (.memory, mac), (.network, server), (.gpu, mac), (.disk, mac), (.battery, mac),
         ]
         for (module, host) in modules {
             let view = HostDetailView(
@@ -137,7 +137,11 @@ private struct SampleHost {
             )],
             disks: [DiskUsage(mountPoint: "/System/Volumes/Data", sizeBytes: 994 * 1e9, usedBytes: 612 * 1e9, freeBytes: 352 * 1e9)],
             interfaces: [("en0", true), ("utun4", false), ("lo0", false)],
-            failures: []
+            failures: [],
+            levels: [CoreLevel(name: "Performance", logicalCores: 8), CoreLevel(name: "Efficiency", logicalCores: 4)],
+            battery: BatteryReading(level: 0.82, onAC: false, isCharging: false, isCharged: false, minutesRemaining: 312, health: 91, cycles: 214),
+            // Addresses from the documentation ranges (RFC 5737).
+            primary: PrimaryInterface(name: "en0", isUp: true, localAddress: "192.0.2.10")
         )
     }
 
@@ -168,7 +172,8 @@ private struct SampleHost {
             ],
             interfaces: [("ens4", true), ("docker0", false), ("tailscale0", false)],
             // Two dropped rounds 10 minutes ago and a slow spell.
-            failures: [200, 201, 40]
+            failures: [200, 201, 40],
+            primary: PrimaryInterface(name: "ens4", isUp: true, localAddress: "198.51.100.7")
         )
     }
 
@@ -197,7 +202,9 @@ private struct SampleHost {
             disks: [DiskUsage(mountPoint: "/System/Volumes/Data", sizeBytes: 494 * 1e9, usedBytes: 301 * 1e9, freeBytes: 193 * 1e9)],
             interfaces: [("en0", true), ("en1", true), ("utun2", false)],
             failures: [],
-            perCore: false
+            perCore: false,
+            levels: [CoreLevel(name: "Performance", logicalCores: 4), CoreLevel(name: "Efficiency", logicalCores: 6)],
+            primary: PrimaryInterface(name: "en0", isUp: true, localAddress: "192.0.2.24")
         )
     }
 
@@ -218,7 +225,10 @@ private struct SampleHost {
         disks: [DiskUsage],
         interfaces: [(String, Bool)],
         failures: Set<Int>,
-        perCore: Bool = true
+        perCore: Bool = true,
+        levels: [CoreLevel] = [],
+        battery: BatteryReading? = nil,
+        primary: PrimaryInterface? = nil
     ) -> SampleHost {
         var wobble = Wobble(state: seed)
         var history = HostHistory()
@@ -274,6 +284,17 @@ private struct SampleHost {
                     return gpu
                 }
             )
+            let read = max(0, 1_400_000 + 1_100_000 * sin(t / 70) + wobble.next() * 500_000 + (round % 89 < 4 ? 18_000_000 : 0))
+            let write = max(0, 700_000 + 500_000 * sin(t / 55) + wobble.next() * 300_000)
+            reading!.coreLevels = levels
+            reading!.diskIO = DiskIO(
+                readBytesPerSecond: read,
+                writeBytesPerSecond: write,
+                totalRead: 812e9 + t * 3 * 1_400_000,
+                totalWritten: 1_604e9 + t * 3 * 700_000
+            )
+            reading!.battery = battery
+            reading!.primaryInterface = primary
             history.record(RoundReport(result: .reading(reading!), started: date.addingTimeInterval(-trip), duration: trip))
         }
         let recent = history.samples.suffix(HostWorker.historyLength * 2).filter { $0.cpu != nil }.suffix(HostWorker.historyLength)
@@ -289,6 +310,7 @@ private struct SampleHost {
             },
             cpuHistory: recent.compactMap(\.cpu),
             networkHistory: recent.map { NetworkPoint(receive: $0.receive ?? 0, transmit: $0.transmit ?? 0) },
+            diskHistory: recent.map { DiskPoint(read: $0.diskRead, write: $0.diskWrite) },
             answered: history.samples.suffix(HostWorker.connectivityLength).map(\.answered),
             consecutiveFailures: 0,
             lastAttempt: now

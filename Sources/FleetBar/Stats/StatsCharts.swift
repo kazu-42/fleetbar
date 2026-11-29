@@ -336,7 +336,8 @@ struct BatteryGlyph: View {
             context.fill(Path(roundedRect: nubRect, cornerRadius: nub.width / 2), with: .color(.secondary))
             let fill = body.insetBy(dx: 3, dy: 3)
             let fraction = CGFloat(min(1, max(0, level.isFinite ? level : 0)))
-            let color: Color = charging || onPower ? StatsPalette.up : (fraction <= 0.2 ? StatsPalette.down : .primary)
+            // Green, as Stats draws it, until the last fifth.
+            let color: Color = charging || onPower || fraction > 0.2 ? StatsPalette.up : StatsPalette.down
             context.fill(
                 Path(roundedRect: CGRect(x: fill.minX, y: fill.minY, width: fill.width * fraction, height: fill.height), cornerRadius: max(1, radius - 2)),
                 with: .color(color)

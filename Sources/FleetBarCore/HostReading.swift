@@ -39,9 +39,18 @@ public struct HostReading: Sendable, Equatable {
     public var interfaces: [InterfaceTraffic]
     /// Only in rounds that asked for processes.
     public var processTable: ProcessTable?
-    /// Only in rounds of an open detail window (and NVIDIA servers, which
-    /// MachineStatus asks every round).
+    /// Only in rounds of an open popover or detail window (and NVIDIA
+    /// servers, which MachineStatus asks every round).
     public var gpus: [GPUReading]
+
+    // Read only while the popover or the host's detail window is open.
+    /// The CPU's performance levels (Apple silicon), fastest first.
+    public var coreLevels: [CoreLevel] = []
+    /// Nil in a round without a baseline to take rates against.
+    public var diskIO: DiskIO?
+    /// This Mac's battery, when it has one.
+    public var battery: BatteryReading?
+    public var primaryInterface: PrimaryInterface?
 
     public init(
         hostname: String,
@@ -166,6 +175,13 @@ public struct HostReading: Sendable, Equatable {
     public var loadPerCore: Double? {
         guard let cores, cores > 0 else { return nil }
         return load1 / Double(cores)
+    }
+
+    /// The kind of each logical CPU, when the levels account for every
+    /// per-core value; empty otherwise.
+    public var coreKinds: [CoreKind] {
+        let kinds = CoreLevels.kinds(coreLevels)
+        return kinds.count == coreUsage.count ? kinds : []
     }
 
     public var memoryFraction: Double {

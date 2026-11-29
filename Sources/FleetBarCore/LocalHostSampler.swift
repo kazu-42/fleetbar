@@ -36,12 +36,22 @@ public final class LocalHostSampler: HostSampler {
     private var processBaseline: (times: ProcessTimes, time: Double)?
     /// The last list of every user's processes and when it was read.
     private var listing: (table: ProcessTable, time: Double)?
+    /// The disks' counters of the last visible round.
+    private var diskBaseline: (counters: DiskCounters, time: Double)?
 
     public init(source: any LocalSource = LiveLocalSource()) {
         self.source = source
     }
 
     public func sample(_ request: RoundRequest) async -> RoundResult {
+        // The popover or the detail window shows the disks, the battery,
+        // the GPU and the interface; closed rounds read none of them.
+        let visible = request.processes || request.detail
+        if visible {
+            primeDisks()
+        } else {
+            diskBaseline = nil
+        }
         var own: ProcessTable?
         if !request.processes {
             processBaseline = nil
@@ -57,7 +67,8 @@ public final class LocalHostSampler: HostSampler {
         } else {
             listing = nil
         }
-        let gpus = request.detail ? source.gpus() : []
+        let gpus = visible ? source.gpus() : []
+        let diskIO = visible ? diskRates() : nil
 
         guard let cpu = source.cpuTicks(), let memory = source.memory() else {
             Self.logger.error("This Mac's CPU or memory statistics could not be read")
@@ -77,7 +88,7 @@ public final class LocalHostSampler: HostSampler {
             : []
         let system = source.system()
         let date = Date()
-        return .reading(HostReading(
+        var reading = HostReading(
             hostname: system.hostname,
             release: system.release,
             kernel: "Darwin",
@@ -104,7 +115,37 @@ public final class LocalHostSampler: HostSampler {
             },
             processTable: table,
             gpus: gpus
-        ))
+        )
+        reading.coreLevels = source.coreLevels()
+        if visible {
+            reading.diskIO = diskIO
+            reading.battery = source.battery()
+            reading.primaryInterface = source.primaryInterface()
+        }
+        return .reading(reading)
+    }
+
+    /// The first visible round reads the disks' counters before its other
+    /// work, so it can already show a rate (over the processes' warm-up).
+    private func primeDisks() {
+        guard diskBaseline == nil, let counters = source.diskCounters() else { return }
+        diskBaseline = (counters, source.now())
+    }
+
+    /// The disks' rates since the last reading of their counters, which
+    /// becomes this one. None over less than a fifth of a second, or over a
+    /// gap long enough that the rate would say little about now.
+    private func diskRates() -> DiskIO? {
+        guard let counters = source.diskCounters() else {
+            diskBaseline = nil
+            return nil
+        }
+        let now = source.now()
+        defer { diskBaseline = (counters, now) }
+        guard let baseline = diskBaseline else { return nil }
+        let elapsed = now - baseline.time
+        guard elapsed >= 0.2, elapsed <= Self.processBaselineLimit else { return nil }
+        return DiskIO.between(baseline.counters, counters, elapsed: elapsed)
     }
 
     /// This user's processes since the last reading of them, which becomes

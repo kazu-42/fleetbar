@@ -87,6 +87,9 @@ public struct HistorySample: Sendable, Equatable {
     /// Percent, the busiest GPU's device utilisation.
     public var gpu: Double?
     public var gpuMemory: Double?
+    /// Bytes per second over every disk.
+    public var diskRead: Double?
+    public var diskWrite: Double?
 
     public init(date: Date, answered: Bool, roundTrip: Double) {
         self.date = date
@@ -115,6 +118,8 @@ public struct HistorySample: Sendable, Equatable {
         let gpu = reading.gpus.max { ($0.deviceUtilization ?? 0) < ($1.deviceUtilization ?? 0) }
         self.gpu = gpu?.deviceUtilization
         gpuMemory = gpu?.memoryUsedBytes
+        diskRead = reading.diskIO?.readBytesPerSecond
+        diskWrite = reading.diskIO?.writeBytesPerSecond
     }
 
     /// At most `maxPoints` samples for a chart: consecutive samples are
@@ -150,6 +155,8 @@ public struct HistorySample: Sendable, Equatable {
             merged.transmit = mean(\.transmit)
             merged.gpu = mean(\.gpu)
             merged.gpuMemory = mean(\.gpuMemory)
+            merged.diskRead = mean(\.diskRead)
+            merged.diskWrite = mean(\.diskWrite)
             return merged
         }
     }

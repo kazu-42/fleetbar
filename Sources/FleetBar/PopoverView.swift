@@ -36,7 +36,8 @@ struct PopoverView: View {
                 HostColumns(
                     cards: model.cards,
                     open: openDetail,
-                    remove: { model.removeHost(named: $0) }
+                    remove: { model.removeHost(named: $0) },
+                    maxHeight: HostColumns.screenLimit(settings: showSettings)
                 )
             }
             // A pending approval or a failed change shows the settings
@@ -108,7 +109,7 @@ struct HostColumns: View {
     /// Removes a host from hosts.json; nil leaves the item out.
     var remove: ((String) -> Void)?
     /// The tallest the columns may be; the screen's height by default.
-    var maxHeight: CGFloat = HostColumns.screenLimit
+    var maxHeight: CGFloat = HostColumns.screenLimit(settings: false)
 
     static let visibleColumns = 4
 
@@ -143,10 +144,10 @@ struct HostColumns: View {
         .frame(maxHeight: maxHeight)
     }
 
-    /// The visible screen less the menu bar's gap, the header and the
-    /// settings.
-    static var screenLimit: CGFloat {
-        max(300, (NSScreen.main?.visibleFrame.height ?? 800) - 200)
+    /// The visible screen less the popover's header, its margins and, when
+    /// shown, the settings.
+    static func screenLimit(settings: Bool) -> CGFloat {
+        max(300, (NSScreen.main?.visibleFrame.height ?? 800) - (settings ? 190 : 70))
     }
 }
 

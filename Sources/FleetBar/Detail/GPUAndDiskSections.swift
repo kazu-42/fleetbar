@@ -84,14 +84,40 @@ struct GPUDashboard: View {
     }
 }
 
-/// The disk pane: each volume as Stats draws it, its ring, figures and
-/// usage bar.
+/// The disk pane: the disks' activity now and over the range, then each
+/// volume as Stats draws it, its ring, figures and usage bar.
 struct DiskSection: View {
     let detail: HostDetail
+    let samples: [HistorySample]
+    let span: ClosedRange<Date>
 
     var body: some View {
         let disks = detail.reading?.disks ?? []
+        let points = HistorySample.downsample(samples, maxPoints: chartPointLimit)
         VStack(alignment: .leading, spacing: 14) {
+            if let io = detail.reading?.diskIO {
+                PaneBox {
+                    HStack(alignment: .top, spacing: 28) {
+                        NetworkDashboard.rate(Int(io.readBytesPerSecond.rounded()), name: "読み込み", color: StatsPalette.read)
+                        NetworkDashboard.rate(Int(io.writeBytesPerSecond.rounded()), name: "書き込み", color: StatsPalette.write)
+                        VStack(spacing: 0) {
+                            FigureList(figures: Figures.diskTotals(io))
+                        }
+                        .frame(maxWidth: 300)
+                    }
+                    .frame(height: 70)
+                }
+            }
+            if points.contains(where: { $0.diskRead != nil || $0.diskWrite != nil }) {
+                PaneSection(title: "読み書きの履歴", note: "すべてのディスクの合計。上が書き込み、下が読み込みで、それぞれの最大に合わせた目盛りです。ポップオーバーか詳細ウィンドウを開いている間だけ計測します") {
+                    MirroredRateChart(
+                        samples: points,
+                        range: span,
+                        upper: ("書き込み", StatsPalette.write, { $0.diskWrite }),
+                        lower: ("読み込み", StatsPalette.read, { $0.diskRead })
+                    )
+                }
+            }
             PaneSection(title: "ボリューム", note: "擬似ファイルシステムと macOS のシステムボリュームは除外") {
                 if disks.isEmpty {
                     Text("ボリュームの値はまだありません。").font(.system(size: 12)).foregroundStyle(.secondary)
@@ -139,5 +165,39 @@ struct VolumeView: View {
             .frame(maxWidth: 260)
         }
         .padding(.vertical, 2)
+    }
+}
+
+/// The battery pane: the level as Stats draws it, then the details.
+struct BatterySection: View {
+    let detail: HostDetail
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let battery = detail.reading?.battery {
+                PaneBox {
+                    HStack(alignment: .center, spacing: 28) {
+                        BatteryGlyph(level: battery.level, charging: battery.isCharging, onPower: battery.onAC)
+                            .frame(width: 120, height: 52)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(StatsFormat.ring(battery.level))
+                                .font(.system(size: 30, weight: .light))
+                                .monospacedDigit()
+                            Text(Figures.batteryState(battery))
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                    .padding(.vertical, 6)
+                }
+                PaneSection(title: "詳細", note: "IOPowerSources と AppleSmartBattery から。ポップオーバーか詳細ウィンドウを開いている間だけ読みます") {
+                    FigureList(figures: Figures.battery(battery))
+                        .frame(maxWidth: 360)
+                }
+            } else {
+                ContentUnavailableView("バッテリーはありません", systemImage: StatsModule.battery.symbol)
+            }
+        }
     }
 }

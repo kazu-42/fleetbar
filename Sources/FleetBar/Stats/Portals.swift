@@ -33,8 +33,15 @@ struct CPUPortal: View {
         }
     }
 
+    /// System and user, then the use of each kind of core as Stats shows
+    /// E-cores and P-cores (idle without kinds), and the load.
     private var rows: [Figure] {
         var rows = Figures.cpuShares(reading, full: false)
+        let kinds = Figures.cpuKinds(reading)
+        if !kinds.isEmpty {
+            rows.removeAll { $0.label == "アイドル" }
+            rows += kinds
+        }
         rows.append(Figure(label: "平均負荷", value: Format.load(reading.load1), help: "1分の平均負荷"))
         return rows
     }
@@ -79,15 +86,56 @@ struct MemoryPortal: View {
 
 struct DiskPortal: View {
     let disk: DiskUsage
+    /// The disks' rates now and over the last rounds; empty before the
+    /// host has reported any.
+    var io: DiskIO?
+    var history: [DiskPoint] = []
     var open: (() -> Void)?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 4) {
             StatsPortalHeader(title: StatsModule.disk.label, help: "詳細ウィンドウでディスクを開きます", action: open)
             HStack(spacing: 10) {
                 RingGauge(parts: Figures.diskParts(disk), text: StatsFormat.ring(disk.percent / 100))
                     .frame(width: 60, height: 60)
                 FigureList(figures: Figures.disk(disk), compact: true)
+            }
+            .padding(.vertical, 2)
+            if io != nil || history.contains(where: { $0.read != nil }) {
+                let writes = history.map(\.write)
+                let reads = history.map(\.read)
+                HStack(spacing: 8) {
+                    FigureList(figures: Figures.diskRates(io), compact: true)
+                        .frame(width: 140)
+                    MirroredHistory(
+                        upper: writes,
+                        lower: reads,
+                        capacity: HostWorker.historyLength,
+                        scale: MirroredScale(upper: writes.compactMap(\.self), lower: reads.compactMap(\.self)),
+                        upperColor: StatsPalette.write,
+                        lowerColor: StatsPalette.read
+                    )
+                    .frame(height: 34)
+                    .help("直近\(HostWorker.historyLength)回。上が書き込み、下が読み込みで、左上と左下がそれぞれの目盛りの上限")
+                }
+            }
+        }
+    }
+}
+
+/// This Mac's battery: its level as Stats draws it, the state and health.
+struct BatteryPortal: View {
+    let battery: BatteryReading
+    var open: (() -> Void)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            StatsPortalHeader(title: StatsModule.battery.label, help: "詳細ウィンドウでバッテリーを開きます", action: open)
+            HStack(spacing: 10) {
+                BatteryGlyph(level: battery.level, charging: battery.isCharging, onPower: battery.onAC)
+                    .frame(width: 60, height: 26)
+                    .frame(width: 60, height: 50)
+                FigureList(figures: Figures.battery(battery, compact: true), compact: true)
             }
             .padding(.vertical, 2)
         }
@@ -119,6 +167,9 @@ struct NetworkPortal: View {
                 )
                 .frame(height: 34)
                 .help("直近\(HostWorker.historyLength)回。上が送信、下が受信で、左上と左下がそれぞれの目盛りの上限")
+            }
+            if let address = reading.primaryInterface?.localAddress {
+                StatsRow(label: "ローカル IP", value: address, help: reading.primaryInterface.map { "\($0.name) のアドレス" }, compact: true)
             }
             if !isLocal {
                 ConnectivityGridView(cells: ConnectivityGrid.cells(answered, count: Self.gridCells))
