@@ -96,7 +96,7 @@ enum Screenshots {
 }
 
 /// A made-up host with an hour of history.
-private struct SampleHost {
+struct SampleHost {
     var card: HostCard
     var detail: HostDetail
 

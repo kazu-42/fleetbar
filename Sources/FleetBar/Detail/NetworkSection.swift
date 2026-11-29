@@ -64,14 +64,13 @@ struct NetworkSection: View {
         }
     }
 
-    private struct InterfaceRow: Identifiable {
+    private struct InterfaceRow {
         var device: String
         var isPhysical: Bool
         var receive: Int
         var transmit: Int
         var received: Double
         var sent: Double
-        var id: String { device }
         var kind: String { isPhysical ? "物理" : "仮想・トンネル" }
     }
 
@@ -105,22 +104,18 @@ struct NetworkSection: View {
             if rows.isEmpty {
                 Text("インターフェースの値はまだありません。").font(.system(size: 12)).foregroundStyle(.secondary)
             } else {
-                Table(rows) {
-                    TableColumn("名前", value: \.device)
-                        .width(min: 70, ideal: 90)
-                    TableColumn("種類", value: \.kind)
-                        .width(min: 70, ideal: 100)
-                    TableColumn("送信") { row in Text(Format.rate(row.transmit)).monospacedDigit() }
-                        .width(min: 70, ideal: 90)
-                    TableColumn("受信") { row in Text(Format.rate(row.receive)).monospacedDigit() }
-                        .width(min: 70, ideal: 90)
-                    TableColumn("送信の合計") { row in Text(Format.bytes(row.sent)).monospacedDigit() }
-                        .width(min: 80, ideal: 100)
-                    TableColumn("受信の合計") { row in Text(Format.bytes(row.received)).monospacedDigit() }
-                        .width(min: 80, ideal: 100)
-                }
-                .tableStyle(.inset(alternatesRowBackgrounds: false))
-                .frame(height: CGFloat(min(rows.count, 8)) * 26 + 44)
+                DetailTable(
+                    rows: rows,
+                    columns: [
+                        .init(title: "名前") { AnyView(Text($0.device)) },
+                        .init(title: "種類", width: 100) { AnyView(Text($0.kind).foregroundStyle(.secondary)) },
+                        .init(title: "送信", width: 84, alignment: .trailing) { AnyView(Text(Format.rate($0.transmit)).monospacedDigit()) },
+                        .init(title: "受信", width: 84, alignment: .trailing) { AnyView(Text(Format.rate($0.receive)).monospacedDigit()) },
+                        .init(title: "送信の合計", width: 96, alignment: .trailing) { AnyView(Text(Format.bytes($0.sent)).monospacedDigit()) },
+                        .init(title: "受信の合計", width: 96, alignment: .trailing) { AnyView(Text(Format.bytes($0.received)).monospacedDigit()) },
+                    ],
+                    sortOrder: .constant([])
+                )
             }
         }
     }

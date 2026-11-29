@@ -188,7 +188,7 @@ extension CoreKind {
 }
 
 /// One process in a detail table.
-struct ProcessRow: Identifiable {
+struct ProcessRow {
     var pid: Int
     var name: String
     var user: String
@@ -199,7 +199,6 @@ struct ProcessRow: Identifiable {
     var change: Double?
     var rising: Bool
 
-    var id: Int { pid }
     var changeValue: Double { change ?? 0 }
 
     var usage: ProcessUsage {
@@ -225,51 +224,45 @@ struct ProcessTableView: View {
     var body: some View {
         PaneSection(title: title, note: source) {
             if let rows = rows, !rows.isEmpty {
-                let sorted = rows.sorted(using: sortOrder.isEmpty ? defaultOrder : sortOrder)
-                Group {
-                    // Columns cannot be conditional before macOS 14.4.
-                    if order == .cpu {
-                        Table(sorted, sortOrder: $sortOrder) {
-                            TableColumn("名前", value: \.name) { row in nameCell(row) }
-                                .width(min: 140, ideal: 280)
-                            TableColumn("PID", value: \.pid) { row in pidCell(row) }
-                                .width(min: 50, ideal: 64, max: 80)
-                            TableColumn("ユーザー", value: \.user)
-                                .width(min: 60, ideal: 90, max: 140)
-                            TableColumn("%CPU", value: \.cpu) { row in cpuCell(row) }
-                                .width(min: 50, ideal: 64, max: 80)
-                            TableColumn("メモリ", value: \.resident) { row in residentCell(row) }
-                                .width(min: 60, ideal: 80, max: 100)
-                        }
-                    } else {
-                        Table(sorted, sortOrder: $sortOrder) {
-                            TableColumn("名前", value: \.name) { row in nameCell(row) }
-                                .width(min: 140, ideal: 260)
-                            TableColumn("PID", value: \.pid) { row in pidCell(row) }
-                                .width(min: 50, ideal: 64, max: 80)
-                            TableColumn("ユーザー", value: \.user)
-                                .width(min: 60, ideal: 90, max: 140)
-                            TableColumn("メモリ", value: \.resident) { row in residentCell(row) }
-                                .width(min: 60, ideal: 80, max: 100)
-                            TableColumn("期間中の変化", value: \.changeValue) { row in
-                                Text(row.change.map(Format.signedBytes) ?? "—")
-                                    .monospacedDigit()
-                                    .foregroundStyle(row.rising ? Color(nsColor: .systemOrange) : .primary)
-                            }
-                            .width(min: 70, ideal: 100, max: 120)
-                            TableColumn("%CPU", value: \.cpu) { row in cpuCell(row) }
-                                .width(min: 50, ideal: 64, max: 80)
-                        }
-                    }
-                }
-                .tableStyle(.inset(alternatesRowBackgrounds: false))
-                .frame(height: CGFloat(rows.count) * 26 + 44)
+                DetailTable(
+                    rows: rows.sorted(using: sortOrder.isEmpty ? defaultOrder : sortOrder),
+                    columns: order == .cpu ? cpuColumns : memoryColumns,
+                    sortOrder: $sortOrder,
+                    defaultOrder: defaultOrder
+                )
             } else {
                 Text("プロセスの一覧はまだありません。")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             }
         }
+    }
+
+    private var cpuColumns: [DetailTable<ProcessRow>.Column] {
+        [
+            .init(title: "名前", comparator: KeyPathComparator(\.name)) { AnyView(nameCell($0)) },
+            .init(title: "PID", width: 64, alignment: .trailing, comparator: KeyPathComparator(\.pid)) { AnyView(pidCell($0)) },
+            .init(title: "ユーザー", width: 104, comparator: KeyPathComparator(\.user)) { AnyView(Text($0.user)) },
+            .init(title: "%CPU", width: 60, alignment: .trailing, comparator: KeyPathComparator(\.cpu), firstOrder: .reverse) { AnyView(cpuCell($0)) },
+            .init(title: "メモリ", width: 76, alignment: .trailing, comparator: KeyPathComparator(\.resident), firstOrder: .reverse) { AnyView(residentCell($0)) },
+        ]
+    }
+
+    private var memoryColumns: [DetailTable<ProcessRow>.Column] {
+        [
+            .init(title: "名前", comparator: KeyPathComparator(\.name)) { AnyView(nameCell($0)) },
+            .init(title: "PID", width: 64, alignment: .trailing, comparator: KeyPathComparator(\.pid)) { AnyView(pidCell($0)) },
+            .init(title: "ユーザー", width: 104, comparator: KeyPathComparator(\.user)) { AnyView(Text($0.user)) },
+            .init(title: "メモリ", width: 76, alignment: .trailing, comparator: KeyPathComparator(\.resident), firstOrder: .reverse) { AnyView(residentCell($0)) },
+            .init(title: "期間中の変化", width: 92, alignment: .trailing, comparator: KeyPathComparator(\.changeValue), firstOrder: .reverse) { row in
+                AnyView(
+                    Text(row.change.map(Format.signedBytes) ?? "—")
+                        .monospacedDigit()
+                        .foregroundStyle(row.rising ? Color(nsColor: .systemOrange) : .primary)
+                )
+            },
+            .init(title: "%CPU", width: 60, alignment: .trailing, comparator: KeyPathComparator(\.cpu), firstOrder: .reverse) { AnyView(cpuCell($0)) },
+        ]
     }
 
     private func pidCell(_ row: ProcessRow) -> some View {
@@ -281,6 +274,7 @@ struct ProcessTableView: View {
             ProcessIcon(process: row.usage, isLocal: isLocal)
                 .frame(width: 14, height: 14)
             Text(row.name)
+                .truncationMode(.middle)
             if row.rising {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(Color(nsColor: .systemOrange))
