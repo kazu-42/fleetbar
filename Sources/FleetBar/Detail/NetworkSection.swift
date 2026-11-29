@@ -2,6 +2,8 @@ import Charts
 import FleetBarCore
 import SwiftUI
 
+/// The network pane: the current rates in large type, the mirrored
+/// history, the connection history and the interfaces.
 struct NetworkSection: View {
     let detail: HostDetail
     let samples: [HistorySample]
@@ -9,26 +11,20 @@ struct NetworkSection: View {
 
     var body: some View {
         let points = HistorySample.downsample(samples, maxPoints: chartPointLimit)
-        let peak = points.compactMap { sample in [sample.receive, sample.transmit].compactMap { $0 }.max() }.max() ?? 0
-        let scale = ChartScale.rate(maximum: peak)
-        VStack(alignment: .leading, spacing: 22) {
-            VStack(alignment: .leading, spacing: 6) {
-                DetailHeading(title: "通信量", subtitle: "物理インターフェースの合計（トンネルや仮想インターフェースは二重に数えないため除外）")
-                HistoryChart(
+        VStack(alignment: .leading, spacing: 14) {
+            if let reading = detail.reading {
+                NetworkDashboard(reading: reading)
+            }
+            PaneSection(title: "使用率の履歴", note: "物理インターフェースの合計。上が送信、下が受信で、それぞれの最大に合わせた目盛りです") {
+                MirroredRateChart(
                     samples: points,
                     range: span,
-                    series: [
-                        ChartSeries(name: "受信 ↓", color: HostCardView.receiveColor) { $0.receive },
-                        ChartSeries(name: "送信 ↑", color: HostCardView.transmitColor) { $0.transmit },
-                    ],
-                    yDomain: 0 ... scale.upperBound,
-                    yTicks: scale.ticks,
-                    axisLabel: scale.label,
-                    valueLabel: { Format.rate(Int($0.rounded())) }
+                    upper: ("送信", StatsPalette.upload, { $0.transmit }),
+                    lower: ("受信", StatsPalette.download, { $0.receive })
                 )
             }
-            interfaces
             ConnectionHistory(samples: samples, span: span, isLocal: detail.host.isLocal)
+            interfaces
         }
     }
 
@@ -67,41 +63,81 @@ struct NetworkSection: View {
         }
     }
 
-    @ViewBuilder
     private var interfaces: some View {
         let rows = interfaceRows()
-        VStack(alignment: .leading, spacing: 6) {
-            DetailHeading(title: "インターフェース", subtitle: "現在の速度と、FleetBar の起動後に流れた量（ラウンドごとの速度×間隔の合計）")
+        return PaneSection(title: "インターフェースごと", note: "現在の速度と、FleetBar の起動後に流れた量（ラウンドごとの速度×間隔の合計）") {
             if rows.isEmpty {
-                Text("インターフェースの値はまだありません。").font(.callout).foregroundStyle(.secondary)
+                Text("インターフェースの値はまだありません。").font(.system(size: 12)).foregroundStyle(.secondary)
             } else {
                 Table(rows) {
                     TableColumn("名前", value: \.device)
                         .width(min: 70, ideal: 90)
                     TableColumn("種類", value: \.kind)
                         .width(min: 70, ideal: 100)
-                    TableColumn("受信 ↓") { row in Text(Format.rate(row.receive)).monospacedDigit() }
+                    TableColumn("送信") { row in Text(Format.rate(row.transmit)).monospacedDigit() }
                         .width(min: 70, ideal: 90)
-                    TableColumn("送信 ↑") { row in Text(Format.rate(row.transmit)).monospacedDigit() }
+                    TableColumn("受信") { row in Text(Format.rate(row.receive)).monospacedDigit() }
                         .width(min: 70, ideal: 90)
-                    TableColumn("受信の合計") { row in Text(Format.bytes(row.received)).monospacedDigit() }
-                        .width(min: 80, ideal: 100)
                     TableColumn("送信の合計") { row in Text(Format.bytes(row.sent)).monospacedDigit() }
                         .width(min: 80, ideal: 100)
+                    TableColumn("受信の合計") { row in Text(Format.bytes(row.received)).monospacedDigit() }
+                        .width(min: 80, ideal: 100)
                 }
-                .frame(height: CGFloat(min(rows.count, 8)) * 26 + 36)
+                .tableStyle(.inset(alternatesRowBackgrounds: false))
+                .frame(height: CGFloat(min(rows.count, 8)) * 26 + 44)
             }
         }
     }
 }
 
-/// Every round of the range: whether the host answered, as a strip of
-/// marks, and how long the round took, so drops and slow periods show.
+/// Stats' network dashboard: download and upload in large type, each over
+/// a coloured dot and its name.
+struct NetworkDashboard: View {
+    let reading: HostReading
+
+    var body: some View {
+        HStack(spacing: 0) {
+            rate(reading.receiveBytesPerSecond, name: "ダウンロード", color: StatsPalette.download)
+            rate(reading.transmitBytesPerSecond, name: "アップロード", color: StatsPalette.upload)
+        }
+        .frame(height: 70)
+    }
+
+    private func rate(_ value: Int?, name: String, color: Color) -> some View {
+        let parts = Self.split(value.map(Format.rate) ?? "— B/s")
+        return VStack(spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(parts.number)
+                    .font(.system(size: 26, weight: .light))
+                    .monospacedDigit()
+                Text(parts.unit)
+                    .font(.system(size: 12, weight: .light))
+            }
+            HStack(spacing: 4) {
+                Circle().fill(color).frame(width: 9, height: 9)
+                Text(name).font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    /// "12 KB/s" into "12" and "KB/s".
+    static func split(_ text: String) -> (number: String, unit: String) {
+        guard let space = text.lastIndex(of: " ") else { return (text, "") }
+        return (String(text[..<space]), String(text[text.index(after: space)...]))
+    }
+}
+
+/// Every round of the range: whether the host answered, as Stats' grid of
+/// small squares, and how long the round took, so drops and slow periods
+/// show.
 struct ConnectionHistory: View {
     let samples: [HistorySample]
     let span: ClosedRange<Date>
     let isLocal: Bool
-    @State private var selection: Date?
+
+    /// Columns of the grid over the range; three rows as in Stats.
+    static let gridColumns = 60
 
     var body: some View {
         let points = HistorySample.downsample(samples, maxPoints: chartPointLimit)
@@ -110,62 +146,42 @@ struct ConnectionHistory: View {
         let mean = trips.isEmpty ? 0 : trips.reduce(0, +) / Double(trips.count)
         let slowest = trips.max() ?? 0
         let scale = ChartScale.linear(maximum: slowest * 1_000, unit: "ms", floor: 10)
-        VStack(alignment: .leading, spacing: 6) {
-            DetailHeading(
-                title: "接続の履歴",
-                subtitle: isLocal
-                    ? "このMacはローカルで読むので失敗しません。所要時間はラウンドの処理時間です"
-                    : "ラウンドごとに応答したか（緑）・しなかったか（赤）と、ssh のコマンドが戻るまでの時間"
-            )
-            Text("この期間 \(samples.count) 回のうち応答なし \(failures) 回 · 平均 \(milliseconds(mean)) · 最長 \(milliseconds(slowest))")
-                .font(.callout)
-                .monospacedDigit()
-            Chart {
-                ForEach(Array(points.enumerated()), id: \.offset) { _, sample in
-                    RectangleMark(x: .value("時刻", sample.date), yStart: .value("下", 0), yEnd: .value("上", 1), width: 3)
-                        .foregroundStyle(sample.answered ? Color.green.opacity(0.7) : Color.red)
+        let bucket = span.upperBound.timeIntervalSince(span.lowerBound) / Double(Self.gridColumns * 3)
+        PaneSection(
+            title: "接続の履歴",
+            note: isLocal
+                ? "このMacはローカルで読むので失敗しません。所要時間はラウンドの処理時間です"
+                : "ひとマスが約\(Int(bucket.rounded()))秒。緑は応答、赤は応答なしのラウンドを含みます"
+        ) {
+            ConnectivityGridView(cells: ConnectivityGrid.buckets(samples, span: span, count: Self.gridColumns * 3))
+                .frame(height: 22)
+            HStack(alignment: .top, spacing: 28) {
+                VStack(spacing: 0) {
+                    StatsChipRow(label: "状態", chip: samples.last?.answered == false ? "DOWN" : "UP", ok: samples.last?.answered != false)
+                    StatsRow(label: "この期間のラウンド", value: "\(samples.count) 回")
+                    StatsRow(label: "応答なし", value: "\(failures) 回")
                 }
-                if let sample = nearest(points) {
-                    RuleMark(x: .value("時刻", sample.date))
-                        .foregroundStyle(Color.secondary.opacity(0.5))
-                        .annotation(position: .trailing, overflowResolution: .init(x: .fit(to: .chart), y: .disabled)) {
-                            ChartReadout(
-                                title: sample.date.formatted(HostCardView.timeFormat),
-                                rows: [(sample.answered ? .green : .red, sample.answered ? "応答あり  \(milliseconds(sample.roundTrip))" : "応答なし")]
-                            )
-                        }
+                .frame(maxWidth: 300)
+                VStack(spacing: 0) {
+                    StatsRow(label: isLocal ? "処理時間（平均）" : "往復時間（平均）", value: Self.milliseconds(mean))
+                    StatsRow(label: isLocal ? "処理時間（最長）" : "往復時間（最長）", value: Self.milliseconds(slowest))
                 }
+                .frame(maxWidth: 300)
             }
-            .chartXScale(domain: span)
-            .chartYScale(domain: 0 ... 1)
-            .chartYAxis(.hidden)
-            .chartXAxis {
-                AxisMarks(values: timeTicks(span)) { _ in
-                    AxisGridLine()
-                    AxisValueLabel(format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
-                }
-            }
-            .chartXSelection(value: $selection)
-            .frame(height: 54)
             HistoryChart(
                 samples: points.filter(\.answered),
                 range: span,
-                series: [ChartSeries(name: "所要時間", color: .indigo) { $0.roundTrip * 1_000 }],
+                series: [ChartSeries(name: isLocal ? "処理時間" : "往復時間", color: StatsPalette.performance) { $0.roundTrip * 1_000 }],
                 yDomain: 0 ... scale.upperBound,
                 yTicks: scale.ticks,
                 axisLabel: scale.label,
                 valueLabel: { String(format: "%.0f ms", $0) },
-                height: 140
+                height: 130
             )
         }
     }
 
-    private func nearest(_ points: [HistorySample]) -> HistorySample? {
-        guard let selection else { return nil }
-        return points.min { abs($0.date.timeIntervalSince(selection)) < abs($1.date.timeIntervalSince(selection)) }
-    }
-
-    private func milliseconds(_ seconds: Double) -> String {
+    static func milliseconds(_ seconds: Double) -> String {
         String(format: "%.0f ms", seconds * 1_000)
     }
 }

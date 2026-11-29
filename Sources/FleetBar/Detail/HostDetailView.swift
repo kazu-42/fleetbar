@@ -7,26 +7,6 @@ enum DetailWindow {
     static let id = "host-detail"
 }
 
-enum DetailSection: String, CaseIterable, Identifiable {
-    case cpu
-    case memory
-    case network
-    case gpu
-    case disk
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .cpu: "CPU"
-        case .memory: "メモリ"
-        case .network: "ネットワーク"
-        case .gpu: "GPU"
-        case .disk: "ディスク"
-        }
-    }
-}
-
 /// What a `WindowGroup(for:)` window holds. A window restored or opened
 /// without a host closes itself.
 struct DetailWindowRoot: View {
@@ -48,13 +28,13 @@ struct DetailWindowRoot: View {
 struct DetailWindowContent: View {
     let model: MonitorModel
     let hostName: String
-    @State private var section: DetailSection = .cpu
+    @State private var module: StatsModule = .cpu
     @State private var range: HistoryRange = .fiveMinutes
 
     var body: some View {
         Group {
             if let detail = model.details[hostName] {
-                HostDetailView(detail: detail, section: $section, range: $range)
+                HostDetailView(detail: detail, module: $module, range: $range)
             } else if model.cards.contains(where: { $0.host.name == hostName }) || model.isMonitored(hostName) {
                 ProgressView("読み込み中…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -76,15 +56,15 @@ struct DetailWindowContent: View {
     }
 }
 
-/// A host's detail: the header, the sections and the range picker. A pure
+/// A host's detail: the header, the modules and the range picker. A pure
 /// function of its values, so it can also be rendered off screen.
 struct HostDetailView: View {
     let detail: HostDetail
-    @Binding var section: DetailSection
+    @Binding var module: StatsModule
     @Binding var range: HistoryRange
     /// The end of the charts' range; the screenshot renderer fixes it.
     var now = Date()
-    /// The renderer lays a section out at its full height instead.
+    /// The renderer lays a pane out at its full height instead.
     var scrollable = true
 
     var body: some View {
@@ -96,14 +76,14 @@ struct HostDetailView: View {
                 .padding(.vertical, 12)
             Divider()
             HStack(spacing: 12) {
-                Picker("項目", selection: $section) {
-                    ForEach(DetailSection.allCases) { section in
-                        Text(section.label).tag(section)
+                Picker("モジュール", selection: $module) {
+                    ForEach(DetailModules.shown(for: detail)) { module in
+                        Label(module.label, systemImage: module.symbol).tag(module)
                     }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(maxWidth: 440)
+                .frame(maxWidth: 480)
                 Spacer()
                 Text("期間")
                     .foregroundStyle(.secondary)
@@ -132,7 +112,7 @@ struct HostDetailView: View {
 
     private func content(samples: [HistorySample], span: ClosedRange<Date>) -> some View {
         Group {
-            switch section {
+            switch module {
             case .cpu:
                 CPUSection(detail: detail, samples: samples, span: span)
             case .memory:
@@ -143,6 +123,8 @@ struct HostDetailView: View {
                 GPUSection(detail: detail, samples: samples, span: span)
             case .disk:
                 DiskSection(detail: detail)
+            case .battery:
+                EmptyView()
             }
         }
         .padding(16)
@@ -150,6 +132,14 @@ struct HostDetailView: View {
     }
 }
 
+/// The modules a host's detail window offers.
+enum DetailModules {
+    static func shown(for detail: HostDetail) -> [StatsModule] {
+        [.cpu, .gpu, .memory, .disk, .network]
+    }
+}
+
+/// The host, whether it answers, and how it is read.
 struct DetailHeader: View {
     let detail: HostDetail
 
@@ -160,29 +150,28 @@ struct DetailHeader: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     Text(detail.host.name)
-                        .font(.title2.weight(.semibold))
-                    Label(
-                        reachable ? "応答あり" : (detail.consecutiveFailures > 0 ? "応答なし（\(detail.consecutiveFailures)回連続）" : "取得中"),
-                        systemImage: reachable ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+                        .font(.system(size: 18, weight: .semibold))
+                    StatusChip(
+                        text: reachable ? "UP" : (detail.consecutiveFailures > 0 ? "DOWN" : "…"),
+                        ok: reachable || detail.consecutiveFailures == 0
                     )
-                    .font(.callout)
-                    .foregroundStyle(reachable ? .green : (detail.consecutiveFailures > 0 ? .red : .secondary))
+                    .help(reachable ? "応答あり" : (detail.consecutiveFailures > 0 ? "応答なし（\(detail.consecutiveFailures)回連続）" : "取得中"))
                 }
-                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 4) {
+                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 3) {
                     GridRow {
                         item("ホスト名", reading?.hostname ?? "—")
                         item("OS", reading?.release ?? "—")
                     }
                     GridRow {
                         item("カーネル", reading?.kernel ?? "—")
-                        item("稼働時間", reading.map { Format.uptime($0.uptimeSeconds) } ?? "—")
+                        item("起動してから", reading.map { Format.uptime($0.uptimeSeconds) } ?? "—")
                     }
                     GridRow {
                         item("最終ラウンド", lastRound)
                         item("取得方法", detail.host.isLocal ? "このMacのカーネルから直接" : "ssh（MachineStatus）")
                     }
                 }
-                .font(.callout)
+                .font(.system(size: 12))
             }
             Spacer()
         }
@@ -190,7 +179,7 @@ struct DetailHeader: View {
 
     private var lastRound: String {
         guard let attempt = detail.lastAttempt else { return "—" }
-        var text = attempt.formatted(HostCardView.timeFormat)
+        var text = attempt.formatted(StatsFormat.time)
         if let trip = detail.lastRoundTrip {
             text += String(format: "（所要 %.2f 秒）", trip)
         }
@@ -278,53 +267,6 @@ struct DetailWindowObserver: NSViewRepresentable {
             guard lastReport == true, let windowNumber else { return }
             lastReport = false
             onChange?(false, windowNumber)
-        }
-    }
-}
-
-extension MemoryBreakdown.Kind {
-    /// Activity Monitor's names where it has them.
-    var label: String {
-        switch self {
-        case .used: "使用済み"
-        case .app: "アプリケーションメモリ"
-        case .wired: "確保されているメモリ"
-        case .compressed: "圧縮"
-        case .tagStorage: "タグ領域（MTE）"
-        case .cached: "キャッシュされたファイル"
-        case .buffers: "バッファ"
-        case .available: "利用可能"
-        case .free: "空き"
-        }
-    }
-
-    var color: Color {
-        switch self {
-        case .used, .app: .blue
-        case .wired: .orange
-        case .compressed: .purple
-        case .tagStorage: .brown
-        case .cached, .buffers: .teal
-        case .available: .green
-        case .free: .gray
-        }
-    }
-}
-
-extension MemoryPressure {
-    var label: String {
-        switch self {
-        case .normal: "正常"
-        case .warning: "注意"
-        case .critical: "危険"
-        }
-    }
-
-    var color: Color {
-        switch self {
-        case .normal: .green
-        case .warning: .orange
-        case .critical: .red
         }
     }
 }

@@ -366,8 +366,9 @@ let ioregListing = """
             try await Task.sleep(for: .milliseconds(300))
             _ = await sampler.sample(RoundRequest(processes: true))
             #expect(launches.withLock { $0 }.isEmpty)
-            guard case let .reading(reading) = await sampler.sample(RoundRequest(processes: true, detail: true)) else {
-                Issue.record("expected a reading")
+            let result = await sampler.sample(RoundRequest(processes: true, detail: true))
+            guard case let .reading(reading) = result else {
+                Issue.record("expected a reading, got \(result)")
                 return
             }
             #expect(reading.processTable?.allUsers == true)

@@ -1,0 +1,149 @@
+import Foundation
+
+/// One arc of a ring gauge, in turns clockwise from the top: 0 is twelve
+/// o'clock and 1 a full turn.
+public struct RingArc: Equatable, Sendable {
+    public var start: Double
+    public var end: Double
+    /// The index of the part it draws; nil for the remainder.
+    public var part: Int?
+
+    public init(start: Double, end: Double, part: Int?) {
+        self.start = start
+        self.end = end
+        self.part = part
+    }
+}
+
+/// The ring gauge of Stats' popups: the parts one after another clockwise
+/// from the top, then the remainder (idle, free) in grey.
+public enum RingGeometry {
+    /// `parts` are fractions of the whole. A part that is not a finite
+    /// positive number draws nothing, and parts past a full turn are cut
+    /// there, so the ring never overruns itself.
+    public static func arcs(_ parts: [Double]) -> [RingArc] {
+        var arcs: [RingArc] = []
+        var position = 0.0
+        for (index, value) in parts.enumerated() {
+            let end = min(1, position + sanitized(value))
+            if end > position {
+                arcs.append(RingArc(start: position, end: end, part: index))
+            }
+            position = end
+        }
+        if position < 1 {
+            arcs.append(RingArc(start: position, end: 1, part: nil))
+        }
+        return arcs
+    }
+
+    /// What the ring's centre reads: the parts together, at most a whole.
+    public static func total(_ parts: [Double]) -> Double {
+        min(1, parts.reduce(0) { $0 + sanitized($1) })
+    }
+
+    private static func sanitized(_ value: Double) -> Double {
+        value.isFinite ? max(0, value) : 0
+    }
+}
+
+/// The half-circle gauge of Stats' memory pressure: segments over the top
+/// of a half circle from its left end (0) to its right end (1), a small
+/// gap between them, and a needle in the middle of the active one.
+public enum HalfGaugeGeometry {
+    /// The gap between two segments, in half turns, as Stats draws it.
+    public static let gap = 0.025
+
+    /// The span of each segment; `weights` are relative sizes.
+    public static func spans(_ weights: [Double]) -> [ClosedRange<Double>] {
+        let clean = weights.map { $0.isFinite ? max(0, $0) : 0 }
+        let total = clean.reduce(0, +)
+        guard total > 0 else { return [] }
+        let drawn = 1 - gap * Double(clean.count - 1)
+        var position = 0.0
+        return clean.map { weight in
+            let end = position + weight / total * drawn
+            defer { position = end + gap }
+            return position ... end
+        }
+    }
+
+    /// Where the needle points, between 0 and 1; nil for no active segment.
+    public static func needle(_ weights: [Double], active: Int?) -> Double? {
+        let spans = spans(weights)
+        guard let active, spans.indices.contains(active) else { return nil }
+        return (spans[active].lowerBound + spans[active].upperBound) / 2
+    }
+}
+
+/// The two halves of a mirrored chart (Stats' network chart): upload
+/// above the middle line and download below it, or write above and read
+/// below, each to its own maximum. Each half keeps a round bound with its
+/// label, so its range is never a guess.
+public struct MirroredScale: Equatable, Sendable {
+    public var upper: ChartScale
+    public var lower: ChartScale
+
+    public init(upper: [Double], lower: [Double]) {
+        self.upper = .rate(maximum: Self.maximum(upper))
+        self.lower = .rate(maximum: Self.maximum(lower))
+    }
+
+    /// How far a value of the upper half reaches from the middle line, as
+    /// a fraction of the half's height.
+    public func upperFraction(_ value: Double) -> Double {
+        Self.fraction(value, of: upper.upperBound)
+    }
+
+    public func lowerFraction(_ value: Double) -> Double {
+        Self.fraction(value, of: lower.upperBound)
+    }
+
+    static func fraction(_ value: Double, of bound: Double) -> Double {
+        guard bound > 0, value.isFinite else { return 0 }
+        return min(1, max(0, value / bound))
+    }
+
+    private static func maximum(_ values: [Double]) -> Double {
+        values.filter(\.isFinite).max() ?? 0
+    }
+}
+
+/// A cell of Stats' connectivity grid.
+public enum ConnectivityCell: Equatable, Sendable {
+    case answered
+    case failed
+    /// No round fell in it (yet).
+    case none
+}
+
+public enum ConnectivityGrid {
+    /// The last `count` rounds, oldest first, one cell each. Before enough
+    /// rounds have run the grid starts with empty cells, so the newest
+    /// round is always the last cell.
+    public static func cells(_ answered: [Bool], count: Int) -> [ConnectivityCell] {
+        guard count > 0 else { return [] }
+        let recent = answered.suffix(count).map { $0 ? ConnectivityCell.answered : .failed }
+        return Array(repeating: .none, count: count - recent.count) + recent
+    }
+
+    /// `span` cut into `count` equal buckets, oldest first. A bucket with a
+    /// failed round is failed, one with only answered rounds answered, and
+    /// one without rounds empty; rounds outside `span` are left out.
+    public static func buckets(_ samples: [HistorySample], span: ClosedRange<Date>, count: Int) -> [ConnectivityCell] {
+        guard count > 0 else { return [] }
+        var cells = Array(repeating: ConnectivityCell.none, count: count)
+        let length = span.upperBound.timeIntervalSince(span.lowerBound)
+        guard length > 0 else { return cells }
+        for sample in samples where span.contains(sample.date) {
+            let position = sample.date.timeIntervalSince(span.lowerBound) / length
+            let index = min(count - 1, Int(position * Double(count)))
+            if !sample.answered {
+                cells[index] = .failed
+            } else if cells[index] == .none {
+                cells[index] = .answered
+            }
+        }
+        return cells
+    }
+}

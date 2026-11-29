@@ -2,6 +2,8 @@
 
 A native macOS menu bar monitor for this Mac and for Linux or macOS servers over SSH. Like RunCat, it takes exactly one menu bar icon; everything else is in the popover that opens when you click it.
 
+The popover and the detail window are modelled on the popups of [Stats](https://github.com/exelban/stats) v3 (MIT, © Serhiy Mytrovtsiy): its section titles, ring gauges, history charts, colours and process lists, redrawn in SwiftUI. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
 - CPU with a sparkline of the last 40 rounds on a fixed 0–100% scale, load 1/5/15 and load per core
 - Memory used/total in GiB, and swap when it is used
 - Up to two disks, skipping pseudo and system mounts (on macOS the data volume is shown instead of the sealed `/`)

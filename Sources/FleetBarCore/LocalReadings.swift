@@ -199,10 +199,13 @@ public typealias ProcessTimes = [Int32: ProcessSample]
 public struct ProcessDetails: Sendable, Equatable {
     public var command: String
     public var user: String
+    /// The executable, when the kernel tells it.
+    public var path: String?
 
-    public init(command: String, user: String) {
+    public init(command: String, user: String, path: String? = nil) {
         self.command = command
         self.user = user
+        self.path = path
     }
 }
 

@@ -19,26 +19,27 @@ enum Screenshots {
         let mac = SampleHost.thisMac(now: now)
         let server = SampleHost.linuxServer(now: now)
 
-        let overview = VStack(spacing: 8) {
-            HostCardView(card: mac.card)
-            HostCardView(card: server.card)
+        let overview = HStack(alignment: .top, spacing: 0) {
+            HostColumnView(card: mac.card)
+            Divider()
+            HostColumnView(card: server.card)
         }
-        .padding(12)
-        .frame(width: 380)
-        var written = [write(overview, width: 380, to: directory.appending(path: "overview.png"))]
+        .padding(8)
+        let overviewWidth = StatsMetrics.popupWidth * 2 + 17
+        var written = [write(overview, width: overviewWidth, to: directory.appending(path: "overview.png"))]
 
-        let sections: [(DetailSection, SampleHost)] = [
-            (.cpu, server), (.memory, mac), (.network, server), (.gpu, mac), (.disk, mac),
+        let modules: [(StatsModule, SampleHost)] = [
+            (.cpu, mac), (.memory, mac), (.network, server), (.gpu, mac), (.disk, mac),
         ]
-        for (section, host) in sections {
+        for (module, host) in modules {
             let view = HostDetailView(
                 detail: host.detail,
-                section: .constant(section),
+                module: .constant(module),
                 range: .constant(.fifteenMinutes),
                 now: now,
                 scrollable: false
             )
-            written.append(write(view, width: 960, to: directory.appending(path: "detail-\(section.rawValue).png")))
+            written.append(write(view, width: 960, to: directory.appending(path: "detail-\(module.rawValue).png")))
         }
         for path in written.compactMap(\.self) {
             print(path)
@@ -111,8 +112,8 @@ private struct SampleHost {
         let gib = 1_073_741_824.0
         let host = HostEntry.thisMac
         let processes = [
-            ("Xcode", 48.2, 3.1 * gib), ("swift-frontend", 96.0, 1.4 * gib), ("Safari", 12.5, 1.9 * gib),
-            ("WindowServer", 9.8, 0.6 * gib), ("node", 7.1, 0.9 * gib), ("Simulator", 4.0, 1.1 * gib),
+            ("Music", 18.2, 0.8 * gib), ("swift-frontend", 96.0, 1.4 * gib), ("Safari", 12.5, 1.9 * gib),
+            ("WindowServer", 9.8, 0.6 * gib), ("node", 7.1, 0.9 * gib), ("Preview", 4.0, 0.4 * gib),
         ]
         return build(
             host: host, now: now, seed: 7, cores: 12, memoryTotal: 36 * gib, kernel: "Darwin",
@@ -165,7 +166,7 @@ private struct SampleHost {
             ],
             interfaces: [("ens4", true), ("docker0", false), ("tailscale0", false)],
             // Two dropped rounds 10 minutes ago and a slow spell.
-            failures: [200, 201]
+            failures: [200, 201, 40]
         )
     }
 
@@ -256,6 +257,7 @@ private struct SampleHost {
             },
             cpuHistory: recent.compactMap(\.cpu),
             networkHistory: recent.map { NetworkPoint(receive: $0.receive ?? 0, transmit: $0.transmit ?? 0) },
+            answered: history.samples.suffix(HostWorker.connectivityLength).map(\.answered),
             consecutiveFailures: 0,
             lastAttempt: now
         )
@@ -275,8 +277,10 @@ private struct SampleHost {
         case "node": "/usr/local/bin/node --enable-source-maps /srv/app/dist/server.js"
         case "postgres": "postgres: 16/main: checkpointer"
         case "python3": "/usr/bin/python3 -m worker --queue default"
-        case "Xcode": "/Applications/Xcode.app/Contents/MacOS/Xcode"
+        case "Music": "/System/Applications/Music.app/Contents/MacOS/Music"
+        case "Preview": "/System/Applications/Preview.app/Contents/MacOS/Preview"
         case "Safari": "/Applications/Safari.app/Contents/MacOS/Safari"
+        case "swift-frontend": "/usr/bin/swift-frontend -frontend -c main.swift"
         case "WindowServer": "/System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer -daemon"
         default: name
         }

@@ -2,10 +2,8 @@ import Charts
 import FleetBarCore
 import SwiftUI
 
-/// Charts take at most this many points; longer ranges are averaged in
-/// buckets, which keeps redrawing cheap.
-let chartPointLimit = 300
-
+/// The CPU pane: the dashboard ring and figures, the usage history, the
+/// load of each core, the load averages and the busiest processes.
 struct CPUSection: View {
     let detail: HostDetail
     let samples: [HistorySample]
@@ -13,43 +11,46 @@ struct CPUSection: View {
 
     var body: some View {
         let points = HistorySample.downsample(samples, maxPoints: chartPointLimit)
-        VStack(alignment: .leading, spacing: 22) {
-            VStack(alignment: .leading, spacing: 6) {
-                DetailHeading(title: "CPU 使用率", subtitle: "すべてのコアに対する割合（0〜100%）。内訳は積み上げ")
+        VStack(alignment: .leading, spacing: 14) {
+            if let reading = detail.reading {
+                dashboard(reading)
+            }
+            PaneSection(title: "使用率の履歴", note: "すべてのコアに対する割合（0〜100%）。ポインタを置くとシステムとユーザーの内訳が出ます") {
                 HistoryChart(
                     samples: points,
                     range: span,
-                    series: cpuSeries(points),
-                    style: hasBreakdown(points) ? .stacked : .lines,
+                    series: [ChartSeries(name: "使用率", color: StatsPalette.chart) { $0.cpu }],
                     yDomain: 0 ... 100,
                     yTicks: [0, 25, 50, 75, 100],
                     axisLabel: { "\(Int($0))%" },
-                    valueLabel: { String(format: "%.1f%%", $0) }
+                    valueLabel: { String(format: "%.1f%%", $0) },
+                    details: breakdown
                 )
             }
-            CoreBars(usage: detail.reading?.coreUsage ?? [], date: detail.reading?.date)
-            VStack(alignment: .leading, spacing: 6) {
+            CoreBars(usage: detail.reading?.coreUsage ?? [], kinds: detail.reading?.coreKinds ?? [], date: detail.reading?.date)
+            PaneSection(title: "平均負荷の履歴", note: "1分・5分・15分の平均。破線はコア数で、超えると処理が待たされています") {
                 let cores = detail.reading?.cores
                 let peak = points.compactMap { [$0.load1, $0.load5, $0.load15].compactMap { $0 }.max() }.max() ?? 0
                 let scale = ChartScale.linear(maximum: max(peak, Double(cores ?? 1) * 1.1))
-                DetailHeading(title: "ロードアベレージ", subtitle: "1分・5分・15分の平均。破線はコア数で、超えると処理が待たされています")
                 HistoryChart(
                     samples: points,
                     range: span,
                     series: [
-                        ChartSeries(name: "1分", color: .blue) { $0.load1 },
-                        ChartSeries(name: "5分", color: .orange) { $0.load5 },
-                        ChartSeries(name: "15分", color: .purple) { $0.load15 },
+                        ChartSeries(name: "1分", color: StatsPalette.user) { $0.load1 },
+                        ChartSeries(name: "5分", color: StatsPalette.wired) { $0.load5 },
+                        ChartSeries(name: "15分", color: StatsPalette.swap) { $0.load15 },
                     ],
+                    style: .lines,
                     yDomain: 0 ... scale.upperBound,
                     yTicks: scale.ticks,
                     axisLabel: scale.label,
                     valueLabel: { String(format: "%.2f", $0) },
-                    reference: cores.map { (Double($0), "コア数 \($0)") }
+                    reference: cores.map { (Double($0), "コア数 \($0)") },
+                    height: 150
                 )
             }
             ProcessTableView(
-                title: "CPU 上位プロセス",
+                title: "上位プロセス",
                 table: detail.reading?.processTable,
                 order: .cpu,
                 isLocal: detail.host.isLocal
@@ -57,72 +58,121 @@ struct CPUSection: View {
         }
     }
 
-    private func hasBreakdown(_ points: [HistorySample]) -> Bool {
-        points.contains { $0.cpuUser != nil }
+    private func dashboard(_ reading: HostReading) -> some View {
+        HStack(alignment: .top, spacing: 28) {
+            RingGauge(parts: Figures.cpuParts(reading), text: StatsFormat.ring(reading.cpuPercent / 100), lineWidth: 9)
+                .frame(width: 110, height: 110)
+                .padding(.top, 10)
+                .help("CPU 使用率。赤がシステム、青がユーザー")
+            VStack(spacing: 0) {
+                StatsSectionTitle("詳細")
+                FigureList(figures: Figures.cpuShares(reading, full: true) + Figures.cpuCores(reading) + [
+                    Figure(label: "起動してからの時間", value: Format.uptime(reading.uptimeSeconds)),
+                ])
+            }
+            .frame(maxWidth: 300)
+            VStack(spacing: 0) {
+                StatsSectionTitle("平均負荷")
+                FigureList(figures: Figures.load(reading))
+            }
+            .frame(maxWidth: 260)
+        }
     }
 
-    private func cpuSeries(_ points: [HistorySample]) -> [ChartSeries] {
-        guard hasBreakdown(points) else {
-            return [ChartSeries(name: "合計", color: .blue) { $0.cpu }]
-        }
-        var series = [
-            ChartSeries(name: "ユーザー", color: .blue) { $0.cpuUser },
-            ChartSeries(name: "システム", color: .red) { $0.cpuSystem },
-        ]
-        if points.contains(where: { $0.cpuIOWait != nil }) {
-            series.append(ChartSeries(name: "I/O 待ち", color: .orange) { $0.cpuIOWait })
-        }
-        if points.contains(where: { ($0.cpuNice ?? 0) > 0.05 }) {
-            series.append(ChartSeries(name: "nice", color: .green) { $0.cpuNice })
-        }
-        return series
+    private func breakdown(_ sample: HistorySample) -> [(color: Color, text: String)] {
+        var rows: [(color: Color, text: String)] = []
+        if let system = sample.cpuSystem { rows.append((StatsPalette.system, String(format: "システム  %.1f%%", system))) }
+        if let user = sample.cpuUser { rows.append((StatsPalette.user, String(format: "ユーザー  %.1f%%", user))) }
+        if let ioWait = sample.cpuIOWait { rows.append((StatsPalette.ioWait, String(format: "I/O 待ち  %.1f%%", ioWait))) }
+        return rows
     }
 }
 
-/// The busy share of each logical CPU in the last round.
+/// The busy share of each logical CPU in the last round, coloured by the
+/// kind of core.
 struct CoreBars: View {
     let usage: [Double]
+    let kinds: [CoreKind]
     let date: Date?
     @State private var selection: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            DetailHeading(
-                title: "コア別",
-                subtitle: date.map { "各論理コアの使用率（0〜100%）、\($0.formatted(HostCardView.timeFormat)) のラウンド" } ?? "各論理コアの使用率（0〜100%）"
-            )
+        PaneSection(
+            title: "コアごとの使用率",
+            note: date.map { "各論理コアの使用率（0〜100%）、\($0.formatted(StatsFormat.time)) のラウンド" } ?? "各論理コアの使用率（0〜100%）"
+        ) {
             if usage.isEmpty {
-                Text("このホストではコア別の値を取得できません（ssh 越しの Mac は全体の値だけです）。")
-                    .font(.callout)
+                Text("このホストではコアごとの値を取得できません（ssh 越しの Mac は全体の値だけです）。")
+                    .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             } else {
-                Chart {
-                    ForEach(Array(usage.enumerated()), id: \.offset) { index, value in
-                        BarMark(x: .value("コア", "\(index)"), y: .value("使用率", value))
-                            .foregroundStyle(value >= 90 ? Color.red : (value >= 70 ? .orange : .accentColor))
-                    }
-                    if let selection, let index = Int(selection), usage.indices.contains(index) {
-                        RuleMark(x: .value("コア", selection))
-                            .foregroundStyle(Color.secondary.opacity(0.4))
-                            .annotation(position: .top, overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
-                                ChartReadout(
-                                    title: "コア \(index)" + (date.map { "  \($0.formatted(HostCardView.timeFormat))" } ?? ""),
-                                    rows: [(.accentColor, String(format: "%.1f%%", usage[index]))]
-                                )
-                            }
-                    }
+                if kinds.contains(where: { $0 != .other }) {
+                    ChartLegend(items: legend)
                 }
-                .chartYScale(domain: 0 ... 100)
-                .chartYAxis {
-                    AxisMarks(position: .leading, values: [0, 50, 100]) { value in
-                        AxisGridLine()
-                        AxisValueLabel { Text("\(value.as(Int.self) ?? 0)%") }
-                    }
-                }
-                .chartXAxisLabel("コア番号")
-                .chartXSelection(value: $selection)
-                .frame(height: 150)
+                chart
             }
+        }
+    }
+
+    private var legend: [(color: Color, name: String)] {
+        var seen: [CoreKind] = []
+        for kind in kinds where !seen.contains(kind) {
+            seen.append(kind)
+        }
+        return seen.map { (StatsPalette.core($0), $0.label) }
+    }
+
+    private func kind(_ index: Int) -> CoreKind {
+        index < kinds.count ? kinds[index] : .other
+    }
+
+    private var chart: some View {
+        Chart {
+            ForEach(Array(usage.enumerated()), id: \.offset) { index, value in
+                BarMark(x: .value("コア", "\(index)"), yStart: .value("下", 0), yEnd: .value("上", 100), width: .ratio(0.8))
+                    .foregroundStyle(StatsPalette.columnTrack)
+                BarMark(x: .value("コア", "\(index)"), yStart: .value("下", 0), yEnd: .value("使用率", value), width: .ratio(0.8))
+                    .foregroundStyle(.linearGradient(
+                        colors: [StatsPalette.core(kind(index)), StatsPalette.core(kind(index)).opacity(0.6)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ))
+                    .clipShape(RoundedRectangle(cornerRadius: 3))
+            }
+            if let selection, let index = Int(selection), usage.indices.contains(index) {
+                RuleMark(x: .value("コア", selection))
+                    .foregroundStyle(Color.secondary.opacity(0.3))
+                    .annotation(position: .top, overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
+                        ChartReadout(
+                            title: "コア \(index)" + (kind(index) == .other ? "" : "（\(kind(index).label)）"),
+                            rows: [(StatsPalette.core(kind(index)), String(format: "%.1f%%", usage[index]))]
+                        )
+                    }
+            }
+        }
+        .chartYScale(domain: 0 ... 100)
+        .chartYAxis {
+            AxisMarks(position: .leading, values: [0, 50, 100]) { value in
+                AxisGridLine()
+                AxisValueLabel { Text("\(value.as(Int.self) ?? 0)%") }
+            }
+        }
+        .chartXAxisLabel("コア番号")
+        .chartXSelection(value: $selection)
+        .chartPlotStyle { plot in
+            plot.background(StatsPalette.chartBox, in: RoundedRectangle(cornerRadius: 6))
+        }
+        .frame(height: 130)
+    }
+}
+
+extension CoreKind {
+    var label: String {
+        switch self {
+        case .efficiency: "高効率コア"
+        case .performance: "高性能コア"
+        case .super: "スーパーコア"
+        case .other: "コア"
         }
     }
 }
@@ -140,11 +190,14 @@ struct ProcessRow: Identifiable {
     var rising: Bool
 
     var id: Int { pid }
-    var risingRank: Int { rising ? 1 : 0 }
     var changeValue: Double { change ?? 0 }
+
+    var usage: ProcessUsage {
+        ProcessUsage(pid: pid, command: name, user: user, cpuPercent: cpu, residentBytes: resident, commandLine: commandLine)
+    }
 }
 
-/// A sortable table of a host's busiest processes.
+/// A sortable table of a host's busiest processes, with Stats' icons.
 struct ProcessTableView: View {
     enum Order {
         case cpu
@@ -160,39 +213,38 @@ struct ProcessTableView: View {
     @State private var sortOrder: [KeyPathComparator<ProcessRow>] = []
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            DetailHeading(title: title, subtitle: source)
+        PaneSection(title: title, note: source) {
             if let rows = rows, !rows.isEmpty {
                 let sorted = rows.sorted(using: sortOrder.isEmpty ? defaultOrder : sortOrder)
                 Group {
                     // Columns cannot be conditional before macOS 14.4.
                     if order == .cpu {
                         Table(sorted, sortOrder: $sortOrder) {
+                            TableColumn("名前", value: \.name) { row in nameCell(row) }
+                                .width(min: 140, ideal: 280)
                             TableColumn("PID", value: \.pid) { row in pidCell(row) }
                                 .width(min: 50, ideal: 64, max: 80)
-                            TableColumn("名前", value: \.name) { row in nameCell(row) }
-                                .width(min: 120, ideal: 260)
                             TableColumn("ユーザー", value: \.user)
                                 .width(min: 60, ideal: 90, max: 140)
                             TableColumn("%CPU", value: \.cpu) { row in cpuCell(row) }
                                 .width(min: 50, ideal: 64, max: 80)
-                            TableColumn("RSS", value: \.resident) { row in residentCell(row) }
+                            TableColumn("メモリ", value: \.resident) { row in residentCell(row) }
                                 .width(min: 60, ideal: 80, max: 100)
                         }
                     } else {
                         Table(sorted, sortOrder: $sortOrder) {
+                            TableColumn("名前", value: \.name) { row in nameCell(row) }
+                                .width(min: 140, ideal: 260)
                             TableColumn("PID", value: \.pid) { row in pidCell(row) }
                                 .width(min: 50, ideal: 64, max: 80)
-                            TableColumn("名前", value: \.name) { row in nameCell(row) }
-                                .width(min: 120, ideal: 240)
                             TableColumn("ユーザー", value: \.user)
                                 .width(min: 60, ideal: 90, max: 140)
-                            TableColumn("RSS", value: \.resident) { row in residentCell(row) }
+                            TableColumn("メモリ", value: \.resident) { row in residentCell(row) }
                                 .width(min: 60, ideal: 80, max: 100)
                             TableColumn("期間中の変化", value: \.changeValue) { row in
                                 Text(row.change.map(Format.signedBytes) ?? "—")
                                     .monospacedDigit()
-                                    .foregroundStyle(row.rising ? .orange : .primary)
+                                    .foregroundStyle(row.rising ? Color(nsColor: .systemOrange) : .primary)
                             }
                             .width(min: 70, ideal: 100, max: 120)
                             TableColumn("%CPU", value: \.cpu) { row in cpuCell(row) }
@@ -200,27 +252,30 @@ struct ProcessTableView: View {
                         }
                     }
                 }
-                .frame(height: CGFloat(rows.count) * 26 + 36)
+                .tableStyle(.inset(alternatesRowBackgrounds: false))
+                .frame(height: CGFloat(rows.count) * 26 + 44)
             } else {
                 Text("プロセスの一覧はまだありません。")
-                    .font(.callout)
+                    .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             }
         }
     }
 
     private func pidCell(_ row: ProcessRow) -> some View {
-        Text(String(row.pid)).monospacedDigit()
+        Text(String(row.pid)).monospacedDigit().foregroundStyle(.secondary)
     }
 
     private func nameCell(_ row: ProcessRow) -> some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 5) {
+            ProcessIcon(process: row.usage, isLocal: isLocal)
+                .frame(width: 14, height: 14)
+            Text(row.name)
             if row.rising {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(Color(nsColor: .systemOrange))
                     .help("常駐メモリが増え続けています（リークの疑い）")
             }
-            Text(row.name)
         }
         .help(row.commandLine)
     }
@@ -259,7 +314,7 @@ struct ProcessTableView: View {
     private var source: String {
         let share = "%CPU は1コアを使い切ると100%。名前にポインタを置くとコマンドライン全体が出ます。"
         guard let table else { return share }
-        let time = table.date.formatted(HostCardView.timeFormat)
+        let time = table.date.formatted(StatsFormat.time)
         if !table.allUsers {
             return "このユーザーのプロセスだけ（\(time)）。" + share
         }

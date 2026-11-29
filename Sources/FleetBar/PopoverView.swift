@@ -21,11 +21,11 @@ struct PopoverView: View {
             if model.cards.isEmpty {
                 Text("監視中のホストはありません")
                     .foregroundStyle(.secondary)
-            } else if model.cards.count > 3 {
+            } else if model.cards.count > 1 {
                 ScrollView {
                     cardList
                 }
-                .frame(height: 640)
+                .frame(height: 700)
             } else {
                 cardList
             }
@@ -33,7 +33,7 @@ struct PopoverView: View {
             FooterView(model: model)
         }
         .padding(12)
-        .frame(width: 380)
+        .frame(width: StatsMetrics.popupWidth + 24)
         .background {
             WindowVisibilityReader { visible in
                 model.setPopoverOpen(visible)
@@ -47,7 +47,7 @@ struct PopoverView: View {
     private var cardList: some View {
         VStack(spacing: 8) {
             ForEach(model.cards) { card in
-                HostCardView(card: card) {
+                HostColumnView(card: card) { _ in
                     openDetail(card.host.name)
                 }
                     .contextMenu {

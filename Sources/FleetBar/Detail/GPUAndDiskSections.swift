@@ -2,6 +2,8 @@ import Charts
 import FleetBarCore
 import SwiftUI
 
+/// The GPU pane: per GPU its utilisation ring and figures, then the
+/// utilisation and memory histories (Stats 3.1: no renderer or tiler).
 struct GPUSection: View {
     let detail: HostDetail
     let samples: [HistorySample]
@@ -10,23 +12,22 @@ struct GPUSection: View {
     var body: some View {
         let gpus = detail.reading?.gpus ?? []
         let points = HistorySample.downsample(samples, maxPoints: chartPointLimit)
-        VStack(alignment: .leading, spacing: 22) {
+        VStack(alignment: .leading, spacing: 14) {
             if gpus.isEmpty {
                 ContentUnavailableView {
-                    Label("GPU のデータはありません", systemImage: "cpu")
+                    Label("GPU のデータはありません", systemImage: StatsModule.gpu.symbol)
                 } description: {
                     Text(noDataReason)
                 }
             } else {
                 ForEach(gpus) { gpu in
-                    GPUCard(gpu: gpu)
+                    GPUDashboard(gpu: gpu)
                 }
-                VStack(alignment: .leading, spacing: 6) {
-                    DetailHeading(title: "GPU 使用率の推移", subtitle: "詳細ウィンドウを表示している間だけ計測します（0〜100%）")
+                PaneSection(title: "使用率の履歴", note: "詳細ウィンドウかポップオーバーを開いている間だけ計測します（0〜100%）") {
                     HistoryChart(
                         samples: points,
                         range: span,
-                        series: [ChartSeries(name: "デバイス", color: .pink) { $0.gpu }],
+                        series: [ChartSeries(name: "使用率", color: StatsPalette.chart) { $0.gpu }],
                         yDomain: 0 ... 100,
                         yTicks: [0, 25, 50, 75, 100],
                         axisLabel: { "\(Int($0))%" },
@@ -34,14 +35,13 @@ struct GPUSection: View {
                     )
                 }
                 if points.contains(where: { $0.gpuMemory != nil }) {
-                    VStack(alignment: .leading, spacing: 6) {
+                    PaneSection(title: "メモリの履歴", note: gpus.first?.vendor == .apple ? "Apple silicon は統合メモリのうち GPU が使っている量" : "GPU のメモリのうち使用中の量") {
                         let peak = points.compactMap(\.gpuMemory).max() ?? 0
                         let scale = ChartScale.bytes(maximum: peak)
-                        DetailHeading(title: "GPU が使用中のメモリ", subtitle: "Apple silicon は統合メモリのうち GPU が使っている量")
                         HistoryChart(
                             samples: points,
                             range: span,
-                            series: [ChartSeries(name: "使用中", color: .purple) { $0.gpuMemory }],
+                            series: [ChartSeries(name: "使用中", color: StatsPalette.compressed) { $0.gpuMemory }],
                             yDomain: 0 ... scale.upperBound,
                             yTicks: scale.ticks,
                             axisLabel: scale.label,
@@ -65,91 +65,77 @@ struct GPUSection: View {
     }
 }
 
-private struct GPUCard: View {
+/// One GPU: its utilisation ring and its figures.
+struct GPUDashboard: View {
     let gpu: GPUReading
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text(gpu.name).font(.headline)
-                if let cores = gpu.coreCount {
-                    Text("\(cores) コア").foregroundStyle(.secondary)
-                }
+        HStack(alignment: .top, spacing: 28) {
+            RingGauge(parts: [.init(value: (gpu.deviceUtilization ?? 0) / 100, color: StatsPalette.chart)], lineWidth: 9)
+                .frame(width: 110, height: 110)
+                .padding(.top, 10)
+                .help("GPU 全体の使用率（Device Utilization）")
+            VStack(spacing: 0) {
+                StatsSectionTitle("詳細")
+                FigureList(figures: Figures.gpu(gpu))
             }
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 6) {
-                if let value = gpu.deviceUtilization {
-                    meter("デバイス", value, help: "GPU 全体の使用率（Device Utilization）")
-                }
-                if let value = gpu.rendererUtilization {
-                    meter("レンダラ", value, help: "描画（Renderer Utilization）")
-                }
-                if let value = gpu.tilerUtilization {
-                    meter("タイラ", value, help: "ジオメトリ処理（Tiler Utilization）")
-                }
-                if let used = gpu.memoryUsedBytes {
-                    GridRow {
-                        Text("メモリ").foregroundStyle(.secondary)
-                        Text(memoryText(used: used))
-                            .monospacedDigit()
-                            .gridCellColumns(2)
-                    }
-                }
-            }
-            .font(.callout)
+            .frame(maxWidth: 340)
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
-    }
-
-    private func memoryText(used: Double) -> String {
-        guard let limit = gpu.memoryLimitBytes else { return "使用中 \(Format.bytes(used))" }
-        switch gpu.vendor {
-        case .apple: return "使用中 \(Format.bytes(used)) / 割り当て済み \(Format.bytes(limit))"
-        case .nvidia: return "\(Format.bytes(used)) / \(Format.bytes(limit))"
-        }
-    }
-
-    private func meter(_ label: String, _ value: Double, help: String) -> some View {
-        GridRow {
-            Text(label).foregroundStyle(.secondary)
-            UsageBar(fraction: value / 100, width: 200)
-            Text(String(format: "%.0f%%", value)).monospacedDigit()
-        }
-        .help(help)
     }
 }
 
+/// The disk pane: each volume as Stats draws it, its ring, figures and
+/// usage bar.
 struct DiskSection: View {
     let detail: HostDetail
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            DetailHeading(title: "ボリューム", subtitle: "擬似ファイルシステムと macOS のシステムボリュームは除外")
-            let disks = detail.reading?.disks ?? []
-            if disks.isEmpty {
-                Text("ボリュームの値はまだありません。").font(.callout).foregroundStyle(.secondary)
-            }
-            ForEach(disks) { disk in
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text(disk.mountPoint)
-                            .font(.callout.weight(.medium))
-                            .textSelection(.enabled)
-                        Spacer()
-                        Text(Format.percent(disk.percent))
-                            .monospacedDigit()
-                            .foregroundStyle(disk.percent >= 90 ? .red : (disk.percent >= 70 ? .orange : .primary))
-                    }
-                    UsageBar(fraction: disk.percent / 100, width: 420)
-                    Text("使用 \(Format.bytes(disk.usedBytes)) / 容量 \(Format.bytes(disk.sizeBytes)) · 空き \(Format.bytes(disk.freeBytes))")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
+        let disks = detail.reading?.disks ?? []
+        VStack(alignment: .leading, spacing: 14) {
+            PaneSection(title: "ボリューム", note: "擬似ファイルシステムと macOS のシステムボリュームは除外") {
+                if disks.isEmpty {
+                    Text("ボリュームの値はまだありません。").font(.system(size: 12)).foregroundStyle(.secondary)
                 }
-                .padding(10)
-                .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+                ForEach(disks) { disk in
+                    VolumeView(disk: disk)
+                }
             }
         }
+    }
+}
+
+/// One volume: Stats' disk box with the name, the usage bar and the free
+/// space, next to its ring and figures.
+struct VolumeView: View {
+    let disk: DiskUsage
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 20) {
+            RingGauge(parts: Figures.diskParts(disk), text: StatsFormat.ring(disk.percent / 100), lineWidth: 7)
+                .frame(width: 70, height: 70)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(disk.mountPoint)
+                    .font(.system(size: 13, weight: .medium))
+                    .textSelection(.enabled)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                SegmentBar(parts: Figures.diskParts(disk), height: 6)
+                HStack {
+                    Text("\(Format.bytes(disk.freeBytes)) 空き / \(Format.bytes(disk.sizeBytes))")
+                    Spacer()
+                    Text(Format.percent(disk.percent))
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+            }
+            .frame(maxWidth: 360)
+            VStack(spacing: 0) {
+                FigureList(figures: Figures.disk(disk, named: false))
+            }
+            .frame(maxWidth: 260)
+        }
+        .padding(10)
+        .background(StatsPalette.chartBox, in: RoundedRectangle(cornerRadius: 6))
     }
 }

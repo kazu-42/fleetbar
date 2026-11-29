@@ -139,7 +139,8 @@ public final class LocalHostSampler: HostSampler {
                 command: detail.command,
                 user: detail.user,
                 cpuPercent: shares[pid] ?? 0,
-                residentBytes: Double(sample.residentBytes)
+                residentBytes: Double(sample.residentBytes),
+                commandLine: detail.path
             )
         }
         return ProcessTable(

@@ -10,6 +10,8 @@ struct HostCard: Identifiable, Equatable {
     var cpuHistory: [Double]
     /// Down and up of the last rounds, oldest first, in bytes per second.
     var networkHistory: [NetworkPoint]
+    /// Whether each of the last rounds answered, oldest first.
+    var answered: [Bool]
     var consecutiveFailures: Int
     /// When the last round ended, whatever came of it.
     var lastAttempt: Date?
@@ -41,6 +43,8 @@ struct HostDetail {
 final class HostWorker {
     /// Rounds the card's sparklines show.
     nonisolated static let historyLength = 40
+    /// Rounds the card's connectivity grid shows.
+    nonisolated static let connectivityLength = 90
 
     let id: UUID
     let host: HostEntry
@@ -141,6 +145,7 @@ final class HostWorker {
             reading: reading,
             cpuHistory: recent.compactMap(\.cpu),
             networkHistory: recent.map { NetworkPoint(receive: $0.receive ?? 0, transmit: $0.transmit ?? 0) },
+            answered: history.samples.suffix(Self.connectivityLength).map(\.answered),
             consecutiveFailures: consecutiveFailures,
             lastAttempt: lastAttempt
         )

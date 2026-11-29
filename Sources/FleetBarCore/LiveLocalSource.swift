@@ -259,7 +259,9 @@ public final class LiveLocalSource: LocalSource {
     public func processDetails(pid: Int32) -> ProcessDetails? {
         var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
         let command: String
+        var executable: String?
         if proc_pidpath(pid, &path, UInt32(path.count)) > 0 {
+            executable = Self.string(path)
             command = URL(fileURLWithPath: Self.string(path)).lastPathComponent
         } else {
             var name = [CChar](repeating: 0, count: 2 * Int(MAXCOMLEN) + 1)
@@ -269,7 +271,7 @@ public final class LiveLocalSource: LocalSource {
         var info = proc_bsdshortinfo()
         let size = Int32(MemoryLayout<proc_bsdshortinfo>.stride)
         let user = proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, size) == size ? userName(info.pbsi_uid) : ""
-        return ProcessDetails(command: command, user: user)
+        return ProcessDetails(command: command, user: user, path: executable)
     }
 
     public func now() -> Double {
