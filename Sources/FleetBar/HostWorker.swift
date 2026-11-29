@@ -40,7 +40,7 @@ struct HostDetail {
 @MainActor
 final class HostWorker {
     /// Rounds the card's sparklines show.
-    static let historyLength = 40
+    nonisolated static let historyLength = 40
 
     let id: UUID
     let host: HostEntry

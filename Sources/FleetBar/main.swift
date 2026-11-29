@@ -10,6 +10,10 @@ case .app:
 case let .invalid(message):
     FileHandle.standardError.write(Data("FleetBar: \(message)\n\n\(CLICommand.usage)\n".utf8))
     exit(2)
+case let .command(.renderScreenshots(directory)):
+    // AppKit draws only on the real main thread, which dispatchMain below
+    // gives up (it exits the thread and serves the main queue elsewhere).
+    exit(Screenshots.render(to: URL(fileURLWithPath: directory, isDirectory: true)))
 case let .command(command):
     Task {
         exit(await CLI.run(command))

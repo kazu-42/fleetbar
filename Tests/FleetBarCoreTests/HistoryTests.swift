@@ -179,6 +179,14 @@ import Testing
         #expect(ChartScale.rate(maximum: .nan).upperBound == 1_000)
     }
 
+    @Test(arguments: [(0.0, 1.0, 0.25), (3.7, 5, 1), (18, 20, 5), (37, 50, 10), (100, 100, 25), (120, 200, 50)])
+    func plainAxesUseTheOneTwoFiveSeries(maximum: Double, upper: Double, step: Double) {
+        let scale = ChartScale.linear(maximum: maximum, unit: "ms")
+        #expect(scale.upperBound == upper)
+        #expect(scale.step == step)
+        #expect(ChartScale.linear(maximum: 3).label(2.5) == "2.5")
+    }
+
     @Test func memoryUsesPowersOf1024() {
         let scale = ChartScale.bytes(maximum: 48 * 1_073_741_824)
         #expect(scale.unit == "GiB")

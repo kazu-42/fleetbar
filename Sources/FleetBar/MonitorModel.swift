@@ -282,6 +282,10 @@ final class MonitorModel {
         }
     }
 
+    func isMonitored(_ name: String) -> Bool {
+        workers.contains { $0.host.name == name }
+    }
+
     /// Aliases from ~/.ssh/config that no card monitors yet.
     var addableAliases: [String] {
         let monitored = Set(cards.compactMap(\.host.ssh))

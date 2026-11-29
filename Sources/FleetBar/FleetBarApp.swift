@@ -23,6 +23,13 @@ struct FleetBarApp: App {
                 .accessibilityLabel(model.icon == .warning ? "FleetBar: 応答のないホストがあります" : "FleetBar")
         }
         .menuBarExtraStyle(.window)
+
+        // One resizable window per host, opened from its card; opening it
+        // again brings the existing one forward.
+        WindowGroup("ホストの詳細", id: DetailWindow.id, for: String.self) { $hostName in
+            DetailWindowRoot(model: model, hostName: hostName)
+        }
+        .defaultSize(width: 960, height: 780)
     }
 }
 

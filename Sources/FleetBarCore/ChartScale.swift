@@ -22,11 +22,11 @@ public struct ChartScale: Sendable, Equatable {
         return Array(stride(from: 0, through: upperBound + step / 1_000, by: step))
     }
 
-    /// "1.5 MB/s", "0 KB/s".
+    /// "1.5 MB/s", "0 KB/s"; without a unit just the number.
     public func label(_ value: Double) -> String {
         let amount = value / divisor
         let text = amount == amount.rounded() ? String(Int(amount.rounded())) : String(format: amount < 10 ? "%.2g" : "%.3g", amount)
-        return "\(text) \(unit)"
+        return unit.isEmpty ? text : "\(text) \(unit)"
     }
 
     /// The upper bound alone: "2 MB/s".
@@ -43,6 +43,16 @@ public struct ChartScale: Sendable, Equatable {
     /// An axis for memory in powers of 1024 (GiB and the like).
     public static func bytes(maximum: Double) -> ChartScale {
         nice(maximum: maximum, units: ["B", "KiB", "MiB", "GiB", "TiB"], base: 1_024, floor: 1_024)
+    }
+
+    /// A plain axis (load averages, milliseconds) from `floor` up: the
+    /// smallest of 1, 2, 5 × 10ⁿ at or above `maximum`.
+    public static func linear(maximum: Double, unit: String = "", floor: Double = 1) -> ChartScale {
+        let value = max(maximum.isFinite ? maximum : 0, floor)
+        let magnitude = pow(10, (log10(value)).rounded(.down))
+        let normalized = value / magnitude
+        let choice = steps.first { $0.bound >= normalized - 1e-9 } ?? (10, 2.5)
+        return ChartScale(upperBound: choice.bound * magnitude, step: choice.step * magnitude, unit: unit, divisor: 1)
     }
 
     /// Steps of the 1-2-5 series and how many ticks each splits into.

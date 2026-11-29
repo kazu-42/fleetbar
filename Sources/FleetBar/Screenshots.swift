@@ -1,0 +1,284 @@
+import AppKit
+import FleetBarCore
+import SwiftUI
+
+/// `FleetBar --render-screenshots DIR`: draws the popover's cards and every
+/// section of the detail window off screen into PNG files, with made-up
+/// sample hosts, so the views can be looked at (and documented) without
+/// clicking the menu bar and without real host names.
+@MainActor
+enum Screenshots {
+    static func render(to directory: URL) -> Int32 {
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        } catch {
+            FileHandle.standardError.write(Data("FleetBar: \(error.localizedDescription)\n".utf8))
+            return 1
+        }
+        let now = Date(timeIntervalSinceReferenceDate: 815_000_000)
+        let mac = SampleHost.thisMac(now: now)
+        let server = SampleHost.linuxServer(now: now)
+
+        let overview = VStack(spacing: 8) {
+            HostCardView(card: mac.card)
+            HostCardView(card: server.card)
+        }
+        .padding(12)
+        .frame(width: 380)
+        var written = [write(overview, width: 380, to: directory.appending(path: "overview.png"))]
+
+        let sections: [(DetailSection, SampleHost)] = [
+            (.cpu, server), (.memory, mac), (.network, server), (.gpu, mac), (.disk, mac),
+        ]
+        for (section, host) in sections {
+            let view = HostDetailView(
+                detail: host.detail,
+                section: .constant(section),
+                range: .constant(.fifteenMinutes),
+                now: now,
+                scrollable: false
+            )
+            written.append(write(view, width: 960, to: directory.appending(path: "detail-\(section.rawValue).png")))
+        }
+        for path in written.compactMap(\.self) {
+            print(path)
+        }
+        return written.contains(nil) ? 1 : 0
+    }
+
+    /// Lays `view` out at `width` and its own height and writes it at twice
+    /// the size, as on a Retina display.
+    private static func write(_ view: some View, width: CGFloat, to url: URL) -> String? {
+        let hosting = NSHostingView(rootView: view.background(Color(nsColor: .windowBackgroundColor)))
+        hosting.appearance = NSAppearance(named: .aqua)
+        hosting.frame = CGRect(x: 0, y: 0, width: width, height: 100)
+        let height = ceil(hosting.fittingSize.height)
+        // Tables draw their rows only inside a window; this one is never
+        // put on screen.
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: width, height: height), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .aqua)
+        window.contentView = hosting
+        hosting.frame = CGRect(x: 0, y: 0, width: width, height: height)
+        hosting.layoutSubtreeIfNeeded()
+        // Let SwiftUI hand the tables their rows.
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        hosting.layoutSubtreeIfNeeded()
+        hosting.displayIfNeeded()
+        guard let bitmap = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: Int(width * 2),
+            pixelsHigh: Int(height * 2),
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            return nil
+        }
+        bitmap.size = hosting.bounds.size
+        hosting.cacheDisplay(in: hosting.bounds, to: bitmap)
+        guard let data = bitmap.representation(using: .png, properties: [:]) else { return nil }
+        do {
+            try data.write(to: url)
+            return url.path
+        } catch {
+            FileHandle.standardError.write(Data("FleetBar: \(url.path): \(error.localizedDescription)\n".utf8))
+            return nil
+        }
+    }
+}
+
+/// A made-up host with an hour of history.
+private struct SampleHost {
+    var card: HostCard
+    var detail: HostDetail
+
+    /// A deterministic wobble, so the pictures do not change between runs.
+    private struct Wobble {
+        var state: UInt64
+
+        mutating func next() -> Double {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Double(state >> 11) / Double(1 << 53)
+        }
+    }
+
+    static func thisMac(now: Date) -> SampleHost {
+        let gib = 1_073_741_824.0
+        let host = HostEntry.thisMac
+        let processes = [
+            ("Xcode", 48.2, 3.1 * gib), ("swift-frontend", 96.0, 1.4 * gib), ("Safari", 12.5, 1.9 * gib),
+            ("WindowServer", 9.8, 0.6 * gib), ("node", 7.1, 0.9 * gib), ("Simulator", 4.0, 1.1 * gib),
+        ]
+        return build(
+            host: host, now: now, seed: 7, cores: 12, memoryTotal: 36 * gib, kernel: "Darwin",
+            hostname: "example-mac.local", release: "macOS 26.1",
+            processes: processes, users: ["you", "you", "you", "_windowserver", "you", "you"],
+            leaking: "node",
+            breakdown: { used in
+                MemoryBreakdown(parts: [
+                    .init(kind: .app, bytes: used * 0.62),
+                    .init(kind: .wired, bytes: used * 0.16),
+                    .init(kind: .compressed, bytes: used * 0.22),
+                    .init(kind: .cached, bytes: 9.4 * gib),
+                    .init(kind: .free, bytes: 36 * gib - used - 9.4 * gib),
+                ], pressure: .normal)
+            },
+            gpus: [GPUReading(
+                name: "Apple M4 Pro", vendor: .apple, deviceUtilization: 18, rendererUtilization: 16, tilerUtilization: 9,
+                memoryUsedBytes: 1.3 * gib, memoryLimitBytes: 5.8 * gib, coreCount: 20
+            )],
+            disks: [DiskUsage(mountPoint: "/System/Volumes/Data", sizeBytes: 994 * 1e9, usedBytes: 612 * 1e9, freeBytes: 352 * 1e9)],
+            interfaces: [("en0", true), ("utun4", false), ("lo0", false)],
+            failures: []
+        )
+    }
+
+    static func linuxServer(now: Date) -> SampleHost {
+        let gib = 1_073_741_824.0
+        let processes = [
+            ("node", 98.5, 0.42 * gib), ("postgres", 22.0, 2.4 * gib), ("python3", 14.3, 0.8 * gib),
+            ("nginx", 3.5, 0.04 * gib), ("dockerd", 2.1, 0.2 * gib), ("sshd", 0.3, 0.01 * gib),
+        ]
+        return build(
+            host: HostEntry(name: "Build VM", ssh: "build-vm"), now: now, seed: 11, cores: 8, memoryTotal: 64 * gib, kernel: "Linux",
+            hostname: "build-vm", release: "Ubuntu 24.04 LTS",
+            processes: processes, users: ["deploy", "postgres", "deploy", "www-data", "root", "root"],
+            leaking: "python3",
+            breakdown: { used in
+                MemoryBreakdown(parts: [
+                    .init(kind: .used, bytes: used),
+                    .init(kind: .buffers, bytes: 0.4 * gib),
+                    .init(kind: .cached, bytes: 21 * gib),
+                    .init(kind: .available, bytes: 64 * gib - used),
+                    .init(kind: .free, bytes: 64 * gib - used - 21.4 * gib),
+                ])
+            },
+            gpus: [],
+            disks: [
+                DiskUsage(mountPoint: "/", sizeBytes: 207 * 1e9, usedBytes: 44 * 1e9, freeBytes: 163 * 1e9),
+                DiskUsage(mountPoint: "/data", sizeBytes: 2_000 * 1e9, usedBytes: 1_430 * 1e9, freeBytes: 570 * 1e9),
+            ],
+            interfaces: [("ens4", true), ("docker0", false), ("tailscale0", false)],
+            // Two dropped rounds 10 minutes ago and a slow spell.
+            failures: [200, 201]
+        )
+    }
+
+    private static func build(
+        host: HostEntry,
+        now: Date,
+        seed: UInt64,
+        cores: Int,
+        memoryTotal: Double,
+        kernel: String,
+        hostname: String,
+        release: String,
+        processes: [(String, Double, Double)],
+        users: [String],
+        leaking: String,
+        breakdown: (Double) -> MemoryBreakdown,
+        gpus: [GPUReading],
+        disks: [DiskUsage],
+        interfaces: [(String, Bool)],
+        failures: Set<Int>
+    ) -> SampleHost {
+        var wobble = Wobble(state: seed)
+        var history = HostHistory()
+        let rounds = 1_200
+        var reading: HostReading?
+        for round in 0 ..< rounds {
+            let date = now.addingTimeInterval(Double(round - rounds + 1) * 3)
+            let fromEnd = rounds - 1 - round
+            if failures.contains(fromEnd) {
+                history.record(RoundReport(result: .empty, started: date.addingTimeInterval(-10), duration: 10))
+                continue
+            }
+            let t = Double(round)
+            let cpu = min(100, max(2, 28 + 18 * sin(t / 90) + 9 * sin(t / 17) + wobble.next() * 8))
+            let used = memoryTotal * (0.42 + 0.04 * sin(t / 400)) + wobble.next() * 0.2e9
+            let receive = Int(2_500_000 + 1_800_000 * sin(t / 60) + wobble.next() * 900_000 + (round % 97 < 6 ? 6_000_000 : 0))
+            let transmit = Int(600_000 + 300_000 * sin(t / 45) + wobble.next() * 200_000)
+            let slow = (fromEnd > 120 && fromEnd < 160) ? 1.2 : 0
+            let trip = (host.isLocal ? 0.004 : 0.18) + wobble.next() * (host.isLocal ? 0.003 : 0.08) + (host.isLocal ? 0 : slow)
+            let rows = processes.enumerated().map { index, entry in
+                let growth = entry.0 == leaking ? Double(round) * 0.4 * 1_048_576 : wobble.next() * 3 * 1_048_576
+                return ProcessUsage(
+                    pid: 1_000 + index * 37,
+                    command: entry.0,
+                    user: users[index],
+                    cpuPercent: max(0, entry.1 + (wobble.next() - 0.5) * 6),
+                    residentBytes: entry.2 + growth,
+                    commandLine: commandLine(for: entry.0)
+                )
+            }
+            let table = ProcessTable(processes: rows, date: date, allUsers: true)
+            reading = HostReading(
+                hostname: hostname, release: release, kernel: kernel, uptimeSeconds: 3 * 86_400 + 5 * 3_600 + t * 3,
+                cpuPercent: cpu, cores: cores,
+                load1: cpu / 100 * Double(cores) * 0.9, load5: cpu / 100 * Double(cores) * 0.8, load15: cpu / 100 * Double(cores) * 0.7,
+                memoryUsedBytes: used, memoryTotalBytes: memoryTotal,
+                swapUsedBytes: 0.6 * 1_073_741_824, swapTotalBytes: 2 * 1_073_741_824,
+                disks: disks, receiveBytesPerSecond: receive, transmitBytesPerSecond: transmit,
+                topProcesses: Array(table.byCPU.prefix(3)), date: date,
+                cpuBreakdown: CPUBreakdown(
+                    user: cpu * 0.64, system: cpu * 0.27,
+                    ioWait: kernel == "Linux" ? cpu * 0.09 : nil, nice: kernel == "Linux" ? 0 : nil
+                ),
+                coreUsage: (0 ..< cores).map { core in min(100, max(0, cpu + 25 * sin(Double(core) * 1.7 + t / 30) + wobble.next() * 10)) },
+                memoryBreakdown: breakdown(used),
+                interfaces: interfaces.enumerated().map { index, entry in
+                    InterfaceTraffic(device: entry.0, receive: entry.1 ? receive : receive / (index * 8 + 8), transmit: entry.1 ? transmit : transmit / 6, isPhysical: entry.1)
+                },
+                processTable: table,
+                gpus: gpus.map { gpu in
+                    var gpu = gpu
+                    gpu.deviceUtilization = min(100, max(0, 15 + 12 * sin(t / 50) + wobble.next() * 6))
+                    return gpu
+                }
+            )
+            history.record(RoundReport(result: .reading(reading!), started: date.addingTimeInterval(-trip), duration: trip))
+        }
+        let recent = history.samples.suffix(HostWorker.historyLength * 2).filter { $0.cpu != nil }.suffix(HostWorker.historyLength)
+        let card = HostCard(
+            host: host,
+            reading: reading.map { reading in
+                var reading = reading
+                // The card's This Mac list is the user's own processes.
+                if host.isLocal {
+                    reading.topProcesses = reading.topProcesses.filter { $0.user == "you" }
+                }
+                return reading
+            },
+            cpuHistory: recent.compactMap(\.cpu),
+            networkHistory: recent.map { NetworkPoint(receive: $0.receive ?? 0, transmit: $0.transmit ?? 0) },
+            consecutiveFailures: 0,
+            lastAttempt: now
+        )
+        let detail = HostDetail(
+            host: host,
+            reading: reading,
+            history: history,
+            consecutiveFailures: 0,
+            lastAttempt: now,
+            lastRoundTrip: history.samples.last?.roundTrip
+        )
+        return SampleHost(card: card, detail: detail)
+    }
+
+    private static func commandLine(for name: String) -> String {
+        switch name {
+        case "node": "/usr/local/bin/node --enable-source-maps /srv/app/dist/server.js"
+        case "postgres": "postgres: 16/main: checkpointer"
+        case "python3": "/usr/bin/python3 -m worker --queue default"
+        case "Xcode": "/Applications/Xcode.app/Contents/MacOS/Xcode"
+        case "Safari": "/Applications/Safari.app/Contents/MacOS/Safari"
+        case "WindowServer": "/System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer -daemon"
+        default: name
+        }
+    }
+}

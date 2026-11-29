@@ -4,6 +4,7 @@ import SwiftUI
 
 struct PopoverView: View {
     let model: MonitorModel
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -46,14 +47,29 @@ struct PopoverView: View {
     private var cardList: some View {
         VStack(spacing: 8) {
             ForEach(model.cards) { card in
-                HostCardView(card: card)
+                HostCardView(card: card) {
+                    openDetail(card.host.name)
+                }
                     .contextMenu {
+                        Button("詳細ウィンドウを開く") {
+                            openDetail(card.host.name)
+                        }
                         Button("「\(card.host.name)」を削除", role: .destructive) {
                             model.removeHost(named: card.host.name)
                         }
                     }
             }
         }
+    }
+}
+
+extension PopoverView {
+    /// Opens (or brings forward) the host's detail window. FleetBar has no
+    /// Dock icon, so it activates itself for the window to come to the
+    /// front; the popover closes as it loses focus.
+    private func openDetail(_ hostName: String) {
+        openWindow(id: DetailWindow.id, value: hostName)
+        NSApplication.shared.activate()
     }
 }
 

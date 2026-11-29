@@ -11,6 +11,9 @@ public enum CLICommand: Sendable, Equatable {
     /// or one host's detail window held visible, then report FleetBar's
     /// own CPU time, its children's and wake-ups.
     case bench(BenchMode, seconds: Int)
+    /// Draw the popover's cards and the detail window with sample data
+    /// into PNG files in a directory.
+    case renderScreenshots(String)
     case help
 
     /// The longest `--bench` run: a day.
@@ -43,6 +46,8 @@ public enum CLICommand: Sendable, Equatable {
                                         run the host loops headless with the popover open or
                                         closed, or NAME's detail window visible, then print
                                         FleetBar's CPU time and wake-ups
+      FleetBar --render-screenshots DIR draw the cards and the detail window with sample
+                                        hosts into PNG files in DIR
     Hosts are kept in ~/Library/Application Support/FleetBar/hosts.json.
     """
 
@@ -95,6 +100,9 @@ public enum CLICommand: Sendable, Equatable {
                 }
                 command = .bench(.detail(host: host), seconds: seconds)
             }
+        case "--render-screenshots":
+            guard let directory = value(), !directory.isEmpty else { return .invalid("--render-screenshots needs DIR") }
+            command = .renderScreenshots(directory)
         case "--help" where inlineValue == nil, "-h":
             command = .help
         default:
