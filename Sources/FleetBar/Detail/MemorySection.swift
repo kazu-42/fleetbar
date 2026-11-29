@@ -17,7 +17,7 @@ struct MemorySection: View {
         let findings = LeakDetector.analyze(detail.history.processMemory(in: range, now: now), range: range.seconds)
         VStack(alignment: .leading, spacing: 14) {
             if let reading = detail.reading {
-                dashboard(reading)
+                PaneBox { dashboard(reading) }
             }
             PaneSection(title: "使用率の履歴", note: "使用済みのメモリとスワップ。破線は物理メモリの大きさ") {
                 let total = detail.reading?.memoryTotalBytes ?? points.compactMap(\.memoryTotal).max() ?? 0

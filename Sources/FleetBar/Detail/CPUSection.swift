@@ -13,7 +13,7 @@ struct CPUSection: View {
         let points = HistorySample.downsample(samples, maxPoints: chartPointLimit)
         VStack(alignment: .leading, spacing: 14) {
             if let reading = detail.reading {
-                dashboard(reading)
+                PaneBox { dashboard(reading) }
             }
             PaneSection(title: "使用率の履歴", note: "すべてのコアに対する割合（0〜100%）。ポインタを置くとシステムとユーザーの内訳が出ます") {
                 HistoryChart(

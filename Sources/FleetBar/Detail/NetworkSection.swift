@@ -13,7 +13,7 @@ struct NetworkSection: View {
         let points = HistorySample.downsample(samples, maxPoints: chartPointLimit)
         VStack(alignment: .leading, spacing: 14) {
             if let reading = detail.reading {
-                NetworkDashboard(reading: reading)
+                PaneBox { NetworkDashboard(reading: reading) }
             }
             PaneSection(title: "使用率の履歴", note: "物理インターフェースの合計。上が送信、下が受信で、それぞれの最大に合わせた目盛りです") {
                 MirroredRateChart(

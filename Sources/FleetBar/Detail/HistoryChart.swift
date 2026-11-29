@@ -338,8 +338,9 @@ struct ChartReadout: View {
     }
 }
 
-/// A section of a detail pane: Stats' section title, an optional line of
-/// explanation, the content.
+/// A section of a detail pane as Stats v3's monitoring pane draws it: the
+/// title and an optional line of explanation over a light rounded box
+/// with the content.
 struct PaneSection<Content: View>: View {
     let title: String
     var note: String?
@@ -347,15 +348,37 @@ struct PaneSection<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            StatsSectionTitle(title)
-            if let note {
-                Text(note)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+                    .accessibilityAddTraits(.isHeader)
+                if let note {
+                    Text(note)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color(nsColor: .placeholderTextColor))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
+            .padding(.horizontal, 4)
+            PaneBox {
+                content
+            }
+        }
+    }
+}
+
+/// The light rounded box of Stats v3's monitoring pane.
+struct PaneBox<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
             content
         }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(StatsPalette.paneBox, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(StatsPalette.paneBorder, lineWidth: 1))
     }
 }
 

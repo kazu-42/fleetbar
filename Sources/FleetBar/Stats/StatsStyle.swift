@@ -36,6 +36,9 @@ enum StatsPalette {
     static let chart = Color(nsColor: .controlAccentColor)
     static let ringRemainder = Color(nsColor: .lightGray).opacity(0.5)
     static let chartBox = Color(nsColor: .lightGray).opacity(0.1)
+    /// The boxes of the detail window's sections.
+    static let paneBox = Color(nsColor: .quaternaryLabelColor).opacity(0.08)
+    static let paneBorder = Color(nsColor: .separatorColor).opacity(0.6)
     static let columnTrack = Color(nsColor: .underPageBackgroundColor).opacity(0.25)
     static let gridEmpty = Color(nsColor: .underPageBackgroundColor).opacity(0.4)
     static let up = Color(nsColor: .systemGreen)

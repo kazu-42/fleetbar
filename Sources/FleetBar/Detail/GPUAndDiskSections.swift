@@ -21,7 +21,7 @@ struct GPUSection: View {
                 }
             } else {
                 ForEach(gpus) { gpu in
-                    GPUDashboard(gpu: gpu)
+                    PaneBox { GPUDashboard(gpu: gpu) }
                 }
                 PaneSection(title: "使用率の履歴", note: "詳細ウィンドウかポップオーバーを開いている間だけ計測します（0〜100%）") {
                     HistoryChart(
@@ -96,7 +96,10 @@ struct DiskSection: View {
                 if disks.isEmpty {
                     Text("ボリュームの値はまだありません。").font(.system(size: 12)).foregroundStyle(.secondary)
                 }
-                ForEach(disks) { disk in
+                ForEach(Array(disks.enumerated()), id: \.element.id) { index, disk in
+                    if index > 0 {
+                        Divider()
+                    }
                     VolumeView(disk: disk)
                 }
             }
@@ -135,7 +138,6 @@ struct VolumeView: View {
             }
             .frame(maxWidth: 260)
         }
-        .padding(10)
-        .background(StatsPalette.chartBox, in: RoundedRectangle(cornerRadius: 6))
+        .padding(.vertical, 2)
     }
 }

@@ -61,8 +61,10 @@ struct DetailWindowContent: View {
     }
 }
 
-/// A host's detail: the header, the modules and the range picker. A pure
-/// function of its values, so it can also be rendered off screen.
+/// A host's detail as Stats v3's monitoring pane: a sidebar with the host
+/// and its modules, and the selected module's dashboard and sections under
+/// a bar with its name and the range picker. A pure function of its
+/// values, so it can also be rendered off screen.
 struct HostDetailView: View {
     let detail: HostDetail
     @Binding var module: StatsModule
@@ -75,42 +77,20 @@ struct HostDetailView: View {
     var body: some View {
         let samples = detail.history.samples(in: range, now: now)
         let span = now.addingTimeInterval(-range.seconds) ... now
-        VStack(spacing: 0) {
-            DetailHeader(detail: detail)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+        let modules = DetailModules.shown(for: detail)
+        HStack(alignment: .top, spacing: 0) {
+            DetailSidebar(detail: detail, modules: modules, module: $module)
             Divider()
-            HStack(spacing: 12) {
-                Picker("モジュール", selection: $module) {
-                    ForEach(DetailModules.shown(for: detail)) { module in
-                        Label(module.label, systemImage: module.symbol).tag(module)
+            VStack(spacing: 0) {
+                ModuleBar(module: modules.contains(module) ? module : .cpu, range: $range)
+                Divider()
+                if scrollable {
+                    ScrollView {
+                        content(samples: samples, span: span)
                     }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(maxWidth: 480)
-                Spacer()
-                Text("期間")
-                    .foregroundStyle(.secondary)
-                Picker("期間", selection: $range) {
-                    ForEach(HistoryRange.allCases) { range in
-                        Text(range.label).tag(range)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 200)
-                .help("すべてのグラフの表示期間")
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            Divider()
-            if scrollable {
-                ScrollView {
+                } else {
                     content(samples: samples, span: span)
                 }
-            } else {
-                content(samples: samples, span: span)
             }
         }
     }
@@ -144,41 +124,105 @@ enum DetailModules {
     }
 }
 
-/// The host, whether it answers, and how it is read.
-struct DetailHeader: View {
-    let detail: HostDetail
+/// The module's name with its symbol, and the range of every chart.
+struct ModuleBar: View {
+    let module: StatsModule
+    @Binding var range: HistoryRange
 
     var body: some View {
-        let reading = detail.reading
-        let reachable = detail.consecutiveFailures == 0 && reading != nil
-        HStack(alignment: .top, spacing: 16) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Text(detail.host.name)
-                        .font(.system(size: 18, weight: .semibold))
-                    StatusChip(
-                        text: reachable ? "UP" : (detail.consecutiveFailures > 0 ? "DOWN" : "…"),
-                        ok: reachable || detail.consecutiveFailures == 0
-                    )
-                    .help(reachable ? "応答あり" : (detail.consecutiveFailures > 0 ? "応答なし（\(detail.consecutiveFailures)回連続）" : "取得中"))
-                }
-                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 3) {
-                    GridRow {
-                        item("ホスト名", reading?.hostname ?? "—")
-                        item("OS", reading?.release ?? "—")
-                    }
-                    GridRow {
-                        item("カーネル", reading?.kernel ?? "—")
-                        item("起動してから", reading.map { Format.uptime($0.uptimeSeconds) } ?? "—")
-                    }
-                    GridRow {
-                        item("最終ラウンド", lastRound)
-                        item("取得方法", detail.host.isLocal ? "このMacのカーネルから直接" : "ssh（MachineStatus）")
-                    }
-                }
-                .font(.system(size: 12))
-            }
+        HStack(spacing: 8) {
+            Image(systemName: module.symbol)
+                .font(.system(size: 14))
+                .foregroundStyle(.secondary)
+                .frame(width: 20)
+            Text(module.label)
+                .font(.system(size: 15, weight: .semibold))
             Spacer()
+            Text("期間")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+            Picker("期間", selection: $range) {
+                ForEach(HistoryRange.allCases) { range in
+                    Text(range.label).tag(range)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 200)
+            .help("すべてのグラフの表示期間")
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 44)
+    }
+}
+
+/// Stats' sidebar: the host on top, its modules with their symbols, and
+/// how the host is read at the bottom.
+struct DetailSidebar: View {
+    let detail: HostDetail
+    let modules: [StatsModule]
+    @Binding var module: StatsModule
+
+    static let width: CGFloat = 200
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            host
+                .padding(.horizontal, 14)
+                .padding(.top, 14)
+                .padding(.bottom, 12)
+            VStack(spacing: 2) {
+                ForEach(modules) { item in
+                    SidebarItem(module: item, selected: item == module) {
+                        module = item
+                    }
+                }
+            }
+            .padding(.horizontal, 8)
+            Spacer(minLength: 16)
+            facts
+                .padding(14)
+        }
+        .frame(width: Self.width)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(Color.primary.opacity(0.03))
+    }
+
+    private var reachable: Bool {
+        detail.consecutiveFailures == 0 && detail.reading != nil
+    }
+
+    private var host: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(detail.host.name)
+                .font(.system(size: 16, weight: .semibold))
+                .lineLimit(2)
+            StatusChip(
+                text: reachable ? "UP" : (detail.consecutiveFailures > 0 ? "DOWN" : "…"),
+                ok: reachable || detail.consecutiveFailures == 0
+            )
+            .help(reachable ? "応答あり" : (detail.consecutiveFailures > 0 ? "応答なし（\(detail.consecutiveFailures)回連続）" : "取得中"))
+            if let reading = detail.reading {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(reading.hostname)
+                    Text(reading.release)
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+                .help("\(reading.hostname) · \(reading.release)")
+            }
+        }
+    }
+
+    private var facts: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            fact("カーネル", detail.reading?.kernel ?? "—")
+            fact("起動してから", detail.reading.map { Format.uptime($0.uptimeSeconds) } ?? "—")
+            fact("最終ラウンド", lastRound)
+            fact("取得方法", detail.host.isLocal ? "このMacのカーネルから直接" : "ssh（MachineStatus）")
         }
     }
 
@@ -186,21 +230,55 @@ struct DetailHeader: View {
         guard let attempt = detail.lastAttempt else { return "—" }
         var text = attempt.formatted(StatsFormat.time)
         if let trip = detail.lastRoundTrip {
-            text += String(format: "（所要 %.2f 秒）", trip)
+            text += String(format: "（%.2f 秒）", trip)
         }
         return text
     }
 
-    @ViewBuilder
-    private func item(_ label: String, _ value: String) -> some View {
-        Text(label)
-            .foregroundStyle(.secondary)
-            .gridColumnAlignment(.leading)
-        Text(value)
-            .textSelection(.enabled)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .help(value)
+    private func fact(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(label)
+                .font(.system(size: 10))
+                .foregroundStyle(.tertiary)
+            Text(value)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+                .help(value)
+        }
+    }
+}
+
+/// One module in the sidebar: its symbol and name, the accent colour when
+/// selected, as Stats' settings window draws them.
+struct SidebarItem: View {
+    let module: StatsModule
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: module.symbol)
+                    .font(.system(size: 14))
+                    .frame(width: 18, height: 18)
+                Text(module.label)
+                    .font(.system(size: 13))
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(selected ? Color.white : Color.primary)
+            .padding(.horizontal, 8)
+            .frame(height: 32)
+            .background(
+                selected ? Color(nsColor: .selectedContentBackgroundColor) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 5)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
