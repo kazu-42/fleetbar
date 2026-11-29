@@ -25,6 +25,8 @@ import SwiftUI
 enum WindowCheck {
     /// Set by main.swift before the app starts; nil for a normal launch.
     static var directory: URL?
+    /// Set by main.swift: check the popover only, not the detail panes.
+    static var popoverOnly = false
     /// Where the popover's sections sit, recorded while a check runs; nil
     /// for a normal launch, so nothing measures them then.
     private(set) static var sectionTops: SectionTops?
@@ -87,7 +89,13 @@ enum WindowCheck {
         try? await Task.sleep(for: settle)
         let popoverNeeds = popoverNatural(model: model, width: popover.frame.width)
         var failed = check(popover, name: "popover", height: popover.frame.height, needs: popoverNeeds)
+        failed = checkAlignment() || failed
         await capture(popover, name: "popover", in: directory)
+        if popoverOnly {
+            watchdog.disarm()
+            log(failed ? "FAIL: the popover did not pass" : "OK: the popover passed")
+            return failed ? 1 : 0
+        }
 
         // One host of each kind, each in its own window.
         let hosts = hostsOfEachKind(model.cards)
@@ -273,6 +281,24 @@ enum WindowCheck {
         let collapsed = PopoverLayout.isCollapsed(height: height, natural: needs.height, available: visible.height)
         log("\(name): frame \(describe(window.frame)), measured height \(String(format: "%.0f", height)), hosting view fitting \(describe(fitting)) intrinsic \(describe(intrinsic)), needs \(describe(needs)), screen visible \(describe(visible))\(collapsed ? " — COLLAPSED" : "")")
         return collapsed
+    }
+
+    /// Logs where each section's title sits in each column of the real
+    /// popover and says whether they fail to line up: more than a point
+    /// apart in a row.
+    private static func checkAlignment() -> Bool {
+        guard let spreads = sectionTops?.spreads(), !spreads.isEmpty else {
+            log("alignment: no section reported where it is")
+            return true
+        }
+        var failed = false
+        for row in spreads {
+            let tops = row.tops.map { String(format: "%.1f", $0) }.joined(separator: ", ")
+            let apart = row.spread > 1
+            failed = failed || apart
+            log("alignment: \(row.section.rawValue) titles at y \(tops) in the columns — \(apart ? String(format: "FAIL: %.1f pt apart", row.spread) : "PASS")")
+        }
+        return failed
     }
 
     /// Logs one pane of one window and says whether it failed: its window

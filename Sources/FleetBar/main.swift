@@ -10,9 +10,10 @@ case .app:
 case let .invalid(message):
     FileHandle.standardError.write(Data("FleetBar: \(message)\n\n\(CLICommand.usage)\n".utf8))
     exit(2)
-case let .command(.checkWindows(directory)):
+case let .command(.checkWindows(directory, popoverOnly)):
     // The real app, which then checks its own windows and exits.
     WindowCheck.directory = URL(fileURLWithPath: directory, isDirectory: true)
+    WindowCheck.popoverOnly = popoverOnly
     FleetBarApp.main()
 case let .command(.renderScreenshots(directory)):
     // AppKit draws only on the real main thread, which dispatchMain below

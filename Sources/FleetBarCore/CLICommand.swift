@@ -16,7 +16,7 @@ public enum CLICommand: Sendable, Equatable {
     case renderScreenshots(String)
     /// Start the app, open its own popover and a detail window, and check
     /// and capture the real windows into a directory.
-    case checkWindows(String)
+    case checkWindows(String, popoverOnly: Bool)
     case help
 
     /// The longest `--bench` run: a day.
@@ -51,11 +51,13 @@ public enum CLICommand: Sendable, Equatable {
                                         FleetBar's CPU time and wake-ups
       FleetBar --render-screenshots DIR draw the cards and the detail window with sample
                                         hosts into PNG files in DIR
-      FleetBar --check-windows DIR      start the app, open its popover and a detail window
-                                        per kind of host at every pane, log their sizes,
-                                        save PNGs of them (real hosts) in DIR; exit 1 if one
-                                        is collapsed or shows no data, 2 if one does not
-                                        open, 4 if one hangs the app (sampled into DIR)
+      FleetBar --check-windows DIR [--popover-only]
+                                        start the app, open its popover (and a detail window
+                                        per kind of host at every pane), log their sizes and
+                                        where the sections line up, save PNGs of them (real
+                                        hosts) in DIR; exit 1 if one is collapsed, misaligned
+                                        or shows no data, 2 if one does not open, 4 if one
+                                        hangs the app (sampled into DIR)
     Hosts are kept in ~/Library/Application Support/FleetBar/hosts.json.
     """
 
@@ -112,8 +114,13 @@ public enum CLICommand: Sendable, Equatable {
             guard let directory = value(), !directory.isEmpty else { return .invalid("--render-screenshots needs DIR") }
             command = .renderScreenshots(directory)
         case "--check-windows":
-            guard let directory = value(), !directory.isEmpty else { return .invalid("--check-windows needs DIR") }
-            command = .checkWindows(directory)
+            guard let directory = value(), !directory.isEmpty, !directory.hasPrefix("--") else { return .invalid("--check-windows needs DIR") }
+            var popoverOnly = false
+            if rest.first == "--popover-only" {
+                rest.removeFirst()
+                popoverOnly = true
+            }
+            command = .checkWindows(directory, popoverOnly: popoverOnly)
         case "--help" where inlineValue == nil, "-h":
             command = .help
         default:
