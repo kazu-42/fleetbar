@@ -52,6 +52,13 @@ public struct HostReading: Sendable, Equatable {
     public var battery: BatteryReading?
     public var primaryInterface: PrimaryInterface?
 
+    // Read only while the host's detail window is open, by an agent (a
+    // server's) or This Mac's sampler.
+    /// Temperatures that read without root.
+    public var temperatures: [TemperatureReading] = []
+    /// This user's busiest processes by disk traffic.
+    public var processIO: [ProcessIOUsage] = []
+
     public init(
         hostname: String,
         release: String,

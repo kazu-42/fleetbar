@@ -10,7 +10,9 @@ public enum CLICommand: Sendable, Equatable {
     /// Run the host loops headless with the popover held open or closed,
     /// or one host's detail window held visible, then report FleetBar's
     /// own CPU time, its children's and wake-ups.
-    case bench(BenchMode, seconds: Int)
+    /// `agents: false` reads every server with MachineStatus's commands
+    /// alone, for comparing the two.
+    case bench(BenchMode, seconds: Int, agents: Bool = true)
     /// Draw the popover's cards and the detail window with sample data
     /// into PNG files in a directory.
     case renderScreenshots(String)
@@ -44,11 +46,14 @@ public enum CLICommand: Sendable, Equatable {
       FleetBar --remove-host NAME       stop monitoring NAME
       FleetBar --list-hosts             print NAME<TAB>local or NAME<TAB>ssh:ALIAS
       FleetBar --json                   sample every host twice and print a JSON array
-      FleetBar --bench open|closed SECONDS
-      FleetBar --bench detail SECONDS --host NAME
+      FleetBar --bench open|closed SECONDS [--no-agent]
+      FleetBar --bench detail SECONDS --host NAME [--no-agent]
                                         run the host loops headless with the popover open or
-                                        closed, or NAME's detail window visible, then print
-                                        FleetBar's CPU time and wake-ups
+                                        closed, or NAME's detail window visible, on ssh
+                                        connections of their own, then print FleetBar's CPU
+                                        time and wake-ups, its ssh masters' and each
+                                        server's CPU for the connection; --no-agent reads
+                                        the servers with MachineStatus's commands only
       FleetBar --render-screenshots DIR draw the cards and the detail window with sample
                                         hosts into PNG files in DIR
       FleetBar --check-windows DIR [--popover-only]
@@ -97,19 +102,26 @@ public enum CLICommand: Sendable, Equatable {
             guard let text = rest.popFirst(), let seconds = Int(text), (1 ... benchLimit).contains(seconds) else {
                 return .invalid("--bench needs SECONDS from 1 to \(benchLimit)")
             }
+            let mode: BenchMode
             switch state {
             case "open":
-                command = .bench(.open, seconds: seconds)
+                mode = .open
             case "closed":
-                command = .bench(.closed, seconds: seconds)
+                mode = .closed
             default:
                 guard let hostFlag = rest.popFirst() else { return .invalid("--bench detail needs --host NAME") }
                 let (hostName, inlineHost) = splitFlag(hostFlag)
                 guard hostName == "--host", let host = inlineHost ?? rest.popFirst(), !host.isEmpty else {
                     return .invalid("--bench detail needs --host NAME")
                 }
-                command = .bench(.detail(host: host), seconds: seconds)
+                mode = .detail(host: host)
             }
+            var agents = true
+            if rest.first == "--no-agent" {
+                rest.removeFirst()
+                agents = false
+            }
+            command = .bench(mode, seconds: seconds, agents: agents)
         case "--render-screenshots":
             guard let directory = value(), !directory.isEmpty else { return .invalid("--render-screenshots needs DIR") }
             command = .renderScreenshots(directory)

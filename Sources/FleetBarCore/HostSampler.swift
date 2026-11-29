@@ -25,11 +25,14 @@ public struct RoundReport: Sendable, Equatable {
     /// Seconds the round took: for a server, the round trip of its ssh
     /// command.
     public var duration: Double
+    /// Where the server's agent stood after the round; nil for This Mac.
+    public var agentStatus: AgentStatus?
 
-    public init(result: RoundResult, started: Date, duration: Double) {
+    public init(result: RoundResult, started: Date, duration: Double, agentStatus: AgentStatus? = nil) {
         self.result = result
         self.started = started
         self.duration = duration
+        self.agentStatus = agentStatus
     }
 }
 
@@ -37,6 +40,16 @@ public struct RoundReport: Sendable, Equatable {
 /// serially; only the `Sendable` results leave that loop.
 public protocol HostSampler: AnyObject {
     func sample(_ request: RoundRequest) async -> RoundResult
+    /// Where a server's agent stands; nil for a sampler without one.
+    var agentStatus: AgentStatus? { get }
+    /// Ends whatever the sampler keeps running between rounds (an agent's
+    /// stream), once the host's loop is over.
+    func shutdown() async
+}
+
+public extension HostSampler {
+    var agentStatus: AgentStatus? { nil }
+    func shutdown() async {}
 }
 
 /// A host read with Rayon's MachineStatus through a runner: every SSH
@@ -131,8 +144,19 @@ public final class RemoteHostSampler: HostSampler {
 }
 
 public enum HostSamplers {
-    /// This Mac reads its own kernel and starts no process; every other
-    /// host runs MachineStatus's monitor script over ssh.
+    /// This Mac reads its own kernel and starts no process; a server is read
+    /// by its agent (`AgentHostSampler`), or by MachineStatus's monitor
+    /// script over ssh while the agent cannot be used or `agents` is nil.
+    public static func make(for host: HostEntry, controlDirectory: URL?, agents: AgentBundle?) -> any HostSampler {
+        guard !host.isLocal, let alias = host.ssh, let agents else {
+            return make(for: host, controlDirectory: controlDirectory)
+        }
+        let fallback = RemoteHostSampler(runner: CommandRunner.runner(for: host, controlDirectory: controlDirectory))
+        let controlPath = controlDirectory.flatMap(CommandRunner.controlPath(in:))
+        return AgentHostSampler(remote: SSHAgentRemote(alias: alias, controlPath: controlPath), bundle: agents, fallback: fallback)
+    }
+
+    /// Without agents: This Mac and MachineStatus over ssh.
     public static func make(for host: HostEntry, controlDirectory: URL?) -> any HostSampler {
         make(for: host) { CommandRunner.runner(for: $0, controlDirectory: controlDirectory) }
     }
@@ -162,6 +186,7 @@ public func runHostLoop(
         if Task.isCancelled { break }
         let elapsed = clock.now - start
         let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
-        await deliver(RoundReport(result: result, started: started, duration: seconds))
+        await deliver(RoundReport(result: result, started: started, duration: seconds, agentStatus: sampler.agentStatus))
     }
+    await sampler.shutdown()
 }

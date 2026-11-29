@@ -29,8 +29,8 @@ enum CLI {
                     HostSamplers.make(for: host, controlDirectory: controlDirectory)
                 }
                 FileHandle.standardOutput.write(try HostSummary.encode(summaries))
-            case let .bench(mode, seconds):
-                return await Bench.run(mode: mode, seconds: seconds)
+            case let .bench(mode, seconds, agents):
+                return await Bench.run(mode: mode, seconds: seconds, agents: agents)
             case .renderScreenshots, .checkWindows:
                 preconditionFailure("main.swift runs these on the main thread")
             }

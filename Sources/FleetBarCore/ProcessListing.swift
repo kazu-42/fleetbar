@@ -1,44 +1,13 @@
+import FleetBarAgentKit
 import Foundation
 
 /// Turns what ps reports into a name a person can recognise.
 public enum ProcessName {
     /// The executable's file name, from the full command line when there is
-    /// one. Linux's `comm` is the main thread's name, which a program may
-    /// rename (Node.js calls it "MainThread"), so the command line wins:
-    ///
-    /// - `[kworker/0:1]`, a kernel thread, keeps its name without brackets.
-    /// - A Mac app bundle's executable may have spaces in its path, so the
-    ///   name runs from after the last `/Contents/MacOS/` to the first
-    ///   option (` -`).
-    /// - Otherwise the first word's last path component, without the `-` a
-    ///   login shell gets and the `:` daemons such as sshd add to their
-    ///   rewritten titles.
-    /// - With no command line, `comm`'s last path component (macOS reports
-    ///   the executable's path there).
+    /// one (see `ProcessNames.display`, which the Linux agent names its
+    /// processes with too).
     public static func display(commandLine: String?, comm: String? = nil) -> String {
-        let line = (commandLine ?? "").trimmingCharacters(in: .whitespaces)
-        if line.hasPrefix("["), line.hasSuffix("]"), line.count > 2 {
-            return String(line.dropFirst().dropLast())
-        }
-        if let range = line.range(of: "/Contents/MacOS/", options: .backwards) {
-            var name = line[range.upperBound...]
-            if let option = name.range(of: " -") {
-                name = name[..<option.lowerBound]
-            }
-            let trimmed = name.trimmingCharacters(in: .whitespaces)
-            if !trimmed.isEmpty { return trimmed }
-        }
-        if let first = line.split(separator: " ", maxSplits: 1).first {
-            var name = Substring(first.split(separator: "/").last ?? first)
-            if name.hasPrefix("-") { name = name.dropFirst() }
-            if name.hasSuffix(":") { name = name.dropLast() }
-            if !name.isEmpty { return String(name) }
-        }
-        let fallback = (comm ?? "").trimmingCharacters(in: .whitespaces)
-        if let last = fallback.split(separator: "/").last {
-            return String(last)
-        }
-        return fallback.isEmpty ? "?" : fallback
+        ProcessNames.display(commandLine: commandLine, comm: comm)
     }
 }
 

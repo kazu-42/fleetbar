@@ -36,6 +36,9 @@ final class MonitorModel {
     private(set) var launchAtLoginNeedsApproval = false
     /// Why the last change of the setting failed.
     private(set) var launchAtLoginMessage: String?
+    /// Servers are read by FleetBar's agent where it works (the default),
+    /// or always by MachineStatus's commands.
+    private(set) var agentsEnabled: Bool
 
     @ObservationIgnored private var workers: [HostWorker] = []
     @ObservationIgnored private var popoverOpen = false
@@ -45,6 +48,7 @@ final class MonitorModel {
     @ObservationIgnored private let store: HostStore
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let controlDirectory: URL?
+    @ObservationIgnored private let agentBundle = AgentBundle.app()
     @ObservationIgnored private var events: SystemEvents?
     @ObservationIgnored private var watcher: DirectoryWatcher?
     @ObservationIgnored private let logger = Logger(subsystem: "local.fleetbar.FleetBar", category: "monitor")
@@ -52,11 +56,16 @@ final class MonitorModel {
     private enum Keys {
         static let openInterval = "openInterval"
         static let closedInterval = "closedInterval"
+        static let agentsEnabled = "agentsEnabled"
     }
 
-    init(store: HostStore = HostStore(), defaults: UserDefaults = .standard) {
+    /// `controlDirectory` and `agents` replace the app's own for `--bench`,
+    /// which keeps its own ssh master connections and may run without the
+    /// agents.
+    init(store: HostStore = HostStore(), defaults: UserDefaults = .standard, controlDirectory: URL?? = nil, agents: Bool? = nil) {
         self.store = store
         self.defaults = defaults
+        agentsEnabled = agents ?? (defaults.object(forKey: Keys.agentsEnabled) as? Bool ?? true)
         openInterval = RefreshPolicy.validated(
             defaults.integer(forKey: Keys.openInterval),
             choices: RefreshPolicy.openChoices,
@@ -68,7 +77,7 @@ final class MonitorModel {
             fallback: RefreshPolicy.defaultClosedInterval
         )
         lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
-        controlDirectory = CommandRunner.prepareControlDirectory()
+        self.controlDirectory = controlDirectory ?? CommandRunner.prepareControlDirectory()
     }
 
     /// Starts every host with one round now and begins watching the
@@ -138,6 +147,30 @@ final class MonitorModel {
         openInterval = seconds
         defaults.set(seconds, forKey: Keys.openInterval)
         workers.forEach(scheduleNext)
+    }
+
+    /// Turns the servers' agents on or off: every server's loop starts
+    /// again, with its agent or with MachineStatus alone. An agent already
+    /// running ends with its loop.
+    func setAgentsEnabled(_ enabled: Bool) {
+        guard enabled != agentsEnabled else { return }
+        agentsEnabled = enabled
+        defaults.set(enabled, forKey: Keys.agentsEnabled)
+        logger.info("Agents \(enabled ? "on" : "off", privacy: .public)")
+        let remote = workers.filter { !$0.host.isLocal }
+        guard !remote.isEmpty else { return }
+        let visible = Dictionary(uniqueKeysWithValues: remote.map { ($0.host.name, $0.visibleDetailWindows) })
+        workers = workers.map { worker in
+            guard !worker.host.isLocal else { return worker }
+            worker.stop()
+            let next = makeWorker(for: worker.host)
+            next.visibleDetailWindows = visible[worker.host.name] ?? []
+            return next
+        }
+        for worker in workers where worker.lastOutcome == nil {
+            kick(worker)
+        }
+        publishCards()
     }
 
     func setClosedInterval(_ seconds: Int) {
@@ -348,7 +381,7 @@ final class MonitorModel {
     }
 
     private func makeWorker(for host: HostEntry) -> HostWorker {
-        HostWorker(host: host, controlDirectory: controlDirectory) { [weak self] id, result in
+        HostWorker(host: host, controlDirectory: controlDirectory, agents: agentsEnabled ? agentBundle : nil) { [weak self] id, result in
             await self?.finish(id, result)
         }
     }
@@ -421,8 +454,8 @@ final class MonitorModel {
         workers.allSatisfy { $0.lastOutcome == .status || $0.lastOutcome == .empty }
     }
 
-    var roundCounts: [(host: HostEntry, counts: HostWorker.RoundCounts)] {
-        workers.map { ($0.host, $0.counts) }
+    var roundCounts: [(host: HostEntry, counts: HostWorker.RoundCounts, agent: AgentStatus?)] {
+        workers.map { ($0.host, $0.counts, $0.agentStatus) }
     }
 
     func resetRoundCounts() {
@@ -430,13 +463,17 @@ final class MonitorModel {
     }
 
     /// Schedules no further rounds and waits, at most `limit`, for the
-    /// running ones to finish, so their children are reaped and counted.
+    /// running ones to finish and the loops to close what they keep open
+    /// (the agents' ssh), so their children are reaped and counted.
     func stopSampling(limit: Duration = .seconds(15)) async {
         stopped = true
         workers.forEach { $0.cancelTimer() }
         let deadline = ContinuousClock.now + limit
         while workers.contains(where: \.inFlight), ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(50))
+        }
+        for worker in workers {
+            await worker.finish()
         }
     }
 

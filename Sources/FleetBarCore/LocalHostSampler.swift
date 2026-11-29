@@ -59,7 +59,7 @@ public final class LocalHostSampler: HostSampler {
             // A baseline round: the next one differences these.
             processBaseline = (source.processTimes(), source.now())
         } else {
-            own = await ownProcesses()
+            own = await ownProcesses(full: request.detail)
         }
         var table = own
         if request.detail {
@@ -149,10 +149,11 @@ public final class LocalHostSampler: HostSampler {
     }
 
     /// This user's processes since the last reading of them, which becomes
-    /// this one: the busiest by CPU and the largest by resident memory.
-    /// Without a recent reading it takes one and waits `processWarmup`
-    /// first.
-    private func ownProcesses() async -> ProcessTable {
+    /// this one: the busiest by CPU and, for a detail window (`full`), the
+    /// largest by resident memory, a table's rows of each. The popover's
+    /// card shows the busiest three, so only they are named then. Without a
+    /// recent reading it takes one and waits `processWarmup` first.
+    private func ownProcesses(full: Bool) async -> ProcessTable {
         if let baseline = processBaseline, source.now() - baseline.time > Self.processBaselineLimit {
             processBaseline = nil
         }
@@ -165,10 +166,10 @@ public final class LocalHostSampler: HostSampler {
         let now = source.now()
         processBaseline = (times, now)
         // A few spare in case one of them exits before its name is read.
-        let limit = ProcessTable.limit
+        let limit = full ? ProcessTable.limit : Self.processLimit
         let busiest = ProcessCPU.busiest(before: baseline.times, after: times, elapsed: now - baseline.time, limit: limit + 3)
         let shares = Dictionary(uniqueKeysWithValues: busiest.map { ($0.pid, $0.percent) })
-        let largest = times.sorted { ($0.value.residentBytes, $1.key) > ($1.value.residentBytes, $0.key) }.prefix(limit + 3).map(\.key)
+        let largest = full ? times.sorted { ($0.value.residentBytes, $1.key) > ($1.value.residentBytes, $0.key) }.prefix(limit + 3).map(\.key) : []
 
         var details: [Int32: ProcessDetails] = [:]
         func usage(_ pid: Int32) -> ProcessUsage? {

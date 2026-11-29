@@ -276,15 +276,18 @@ public final class LiveLocalSource: LocalSource {
 
     /// Every process this user may inspect. macOS answers
     /// PROC_PIDTASKINFO for another user's process (WindowServer,
-    /// kernel_task, root daemons) only to root, so those are left out; ps
-    /// can list them because it is setuid root.
+    /// kernel_task, root daemons) only to root, so only this user's are
+    /// listed (a third fewer calls on a Mac with a thousand processes, the
+    /// same processes read); ps can list the others because it is setuid
+    /// root.
     public func processTimes() -> ProcessTimes {
-        let estimate = proc_listpids(UInt32(PROC_ALL_PIDS), 0, nil, 0)
+        let uid = UInt32(getuid())
+        let estimate = proc_listpids(UInt32(PROC_UID_ONLY), uid, nil, 0)
         guard estimate > 0 else { return [:] }
         // Room for processes started between the two calls.
         var pids = [pid_t](repeating: 0, count: Int(estimate) / MemoryLayout<pid_t>.stride + 64)
         let filled = pids.withUnsafeMutableBytes { buffer in
-            proc_listpids(UInt32(PROC_ALL_PIDS), 0, buffer.baseAddress, Int32(buffer.count))
+            proc_listpids(UInt32(PROC_UID_ONLY), uid, buffer.baseAddress, Int32(buffer.count))
         }
         guard filled > 0 else { return [:] }
         let size = Int32(MemoryLayout<proc_taskinfo>.stride)

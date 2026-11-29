@@ -170,3 +170,162 @@ private final class ProcessCall: Sendable {
         }
     }
 }
+
+/// What a finished program left: its exit status (nil when it could not
+/// start, timed out or was killed by a signal) and both outputs.
+public struct ProcessResult: Sendable, Equatable {
+    public var status: Int32?
+    public var output: String
+    public var errorOutput: String
+
+    public init(status: Int32?, output: String, errorOutput: String = "") {
+        self.status = status
+        self.output = output
+        self.errorOutput = errorOutput
+    }
+}
+
+extension ProcessRunner {
+    /// Runs `executable` with standard input read from `input` (or
+    /// /dev/null) and returns its exit status and both outputs once it has
+    /// exited, or after `timeout` with no status. For the agent's install,
+    /// which needs to know whether each step worked.
+    public static func capture(_ executable: String, arguments: [String], input: URL? = nil, timeout: TimeInterval) async -> ProcessResult {
+        launchObserver?(executable)
+        let call = CapturingCall(executable: executable, arguments: arguments)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                queue.async { call.start(input: input, timeout: timeout, continuation: continuation) }
+            }
+        } onCancel: {
+            call.stop()
+        }
+    }
+}
+
+/// One `ProcessRunner.capture`: finished once the process has exited and
+/// both of its outputs have ended, or stopped by its timer.
+private final class CapturingCall: Sendable {
+    private struct State {
+        var continuation: CheckedContinuation<ProcessResult, Never>?
+        var output = Data()
+        var errorOutput = Data()
+        var openOutputs = 2
+        var status: Int32?
+        var exited = false
+        var stopped = false
+        var timer: (any DispatchSourceTimer)?
+    }
+
+    /// Output beyond this is dropped: the install's commands print a line.
+    static let outputLimit = 1 << 20
+    private let process = Process()
+    private let outputPipe = Pipe()
+    private let errorPipe = Pipe()
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    init(executable: String, arguments: [String]) {
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        process.standardOutput = outputPipe
+        process.standardError = errorPipe
+        process.qualityOfService = .utility
+    }
+
+    func start(input: URL?, timeout: TimeInterval, continuation: CheckedContinuation<ProcessResult, Never>) {
+        let stopped = state.withLock { state in
+            state.continuation = continuation
+            return state.stopped
+        }
+        guard !stopped else { return finish() }
+        if let input {
+            guard let handle = try? FileHandle(forReadingFrom: input) else {
+                state.withLock { $0.exited = true; $0.openOutputs = 0 }
+                return finish(errorText: "cannot read \(input.lastPathComponent)")
+            }
+            process.standardInput = handle
+        } else {
+            process.standardInput = FileHandle.nullDevice
+        }
+        for (pipe, isError) in [(outputPipe, false), (errorPipe, true)] {
+            pipe.fileHandleForReading.readabilityHandler = { [self] handle in
+                let chunk = handle.availableData
+                let done = state.withLock { state -> Bool in
+                    if chunk.isEmpty {
+                        state.openOutputs -= 1
+                    } else if isError {
+                        if state.errorOutput.count < Self.outputLimit { state.errorOutput.append(chunk) }
+                    } else if state.output.count < Self.outputLimit {
+                        state.output.append(chunk)
+                    }
+                    return state.openOutputs == 0 && state.exited
+                }
+                if chunk.isEmpty { handle.readabilityHandler = nil }
+                if done { finish() }
+            }
+        }
+        process.terminationHandler = { [self] process in
+            let status = process.terminationReason == .exit ? process.terminationStatus : nil
+            let done = state.withLock { state -> Bool in
+                state.status = status
+                state.exited = true
+                return state.openOutputs == 0
+            }
+            process.terminationHandler = nil
+            if done { finish() }
+        }
+        do {
+            try process.run()
+            ProcessRunner.countLaunch()
+        } catch {
+            outputPipe.fileHandleForReading.readabilityHandler = nil
+            errorPipe.fileHandleForReading.readabilityHandler = nil
+            process.terminationHandler = nil
+            state.withLock { $0.exited = true; $0.openOutputs = 0 }
+            return finish(errorText: error.localizedDescription)
+        }
+        let timer = DispatchSource.makeTimerSource(queue: ProcessRunner.queue)
+        timer.schedule(deadline: .now() + timeout, leeway: .milliseconds(Int(timeout * 100)))
+        timer.setEventHandler { [self] in stop() }
+        timer.resume()
+        let finished = state.withLock { state in
+            if state.continuation != nil { state.timer = timer }
+            return state.continuation == nil
+        }
+        if finished { timer.cancel() }
+    }
+
+    /// Ends the call now: no status, and the process is asked to quit.
+    func stop() {
+        let running = state.withLock { state in
+            state.stopped = true
+            state.status = nil
+            return !state.exited
+        }
+        if running, process.processIdentifier > 0, process.isRunning {
+            let pid = process.processIdentifier
+            kill(pid, SIGTERM)
+            ProcessRunner.queue.asyncAfter(deadline: .now() + ProcessRunner.killGrace) { [self] in
+                if process.isRunning { kill(pid, SIGKILL) }
+            }
+        }
+        finish()
+    }
+
+    private func finish(errorText: String? = nil) {
+        let (continuation, timer, result) = state.withLock { state in
+            defer {
+                state.continuation = nil
+                state.timer = nil
+            }
+            let result = ProcessResult(
+                status: state.stopped ? nil : state.status,
+                output: String(decoding: state.output, as: UTF8.self),
+                errorOutput: errorText ?? String(decoding: state.errorOutput, as: UTF8.self)
+            )
+            return (state.continuation, state.timer, result)
+        }
+        timer?.cancel()
+        continuation?.resume(returning: result)
+    }
+}

@@ -239,7 +239,7 @@ struct DetailSidebar: View {
             fact("カーネル", detail.reading?.kernel ?? "—")
             fact("起動してから", detail.reading.map { Format.uptime($0.uptimeSeconds) } ?? "—")
             fact("最終ラウンド", lastRound)
-            fact("取得方法", detail.host.isLocal ? "このMacのカーネルから直接" : "ssh（MachineStatus）")
+            fact("取得方法", detail.host.isLocal ? "このMacのカーネルから直接" : AgentPath.description(detail.agentStatus ?? .checking))
         }
     }
 

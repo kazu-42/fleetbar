@@ -162,3 +162,35 @@ public struct ProcessTable: Sendable, Equatable {
         )
     }
 }
+
+/// A temperature sensor that reads without root (a Linux server's hwmon).
+public struct TemperatureReading: Sendable, Equatable {
+    /// The chip ("nvme", "k10temp", "coretemp").
+    public var chip: String
+    public var label: String
+    public var celsius: Double
+
+    public init(chip: String, label: String, celsius: Double) {
+        self.chip = chip
+        self.label = label
+        self.celsius = celsius
+    }
+}
+
+/// One of this user's processes and the disk traffic it caused over a
+/// round. Only a process's own user can read its counters without root.
+public struct ProcessIOUsage: Sendable, Equatable, Identifiable {
+    public var pid: Int
+    public var command: String
+    public var readBytesPerSecond: Double
+    public var writeBytesPerSecond: Double
+
+    public var id: Int { pid }
+
+    public init(pid: Int, command: String, readBytesPerSecond: Double, writeBytesPerSecond: Double) {
+        self.pid = pid
+        self.command = command
+        self.readBytesPerSecond = readBytesPerSecond
+        self.writeBytesPerSecond = writeBytesPerSecond
+    }
+}

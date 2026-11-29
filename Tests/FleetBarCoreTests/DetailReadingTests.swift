@@ -344,7 +344,10 @@ let ioregListing = """
         #expect(closed.gpus.isEmpty)
         let table = try #require(reading.processTable)
         #expect(!table.allUsers)
-        #expect(table.byMemory.first?.residentBytes == Double(1 << 20))
+        // The card shows the busiest three; only a detail window lists the
+        // processes by memory, so the popover names no more.
+        #expect(!table.byCPU.isEmpty && table.byCPU.count <= LocalHostSampler.processLimit)
+        #expect(table.byMemory.isEmpty)
     }
 
     @Test func coresBreakdownInterfacesAndMemoryPartsReachTheReading() async throws {

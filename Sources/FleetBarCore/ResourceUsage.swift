@@ -15,6 +15,8 @@ public struct ResourceUsage: Sendable, Equatable {
     /// The wake-ups that brought the CPU package out of idle: Activity
     /// Monitor's "Idle Wake Ups".
     public var idleWakeups: UInt64
+    /// The interrupt wake-ups of its reaped children.
+    public var childInterruptWakeups: UInt64
 
     public init(
         userSeconds: Double,
@@ -22,7 +24,8 @@ public struct ResourceUsage: Sendable, Equatable {
         childUserSeconds: Double,
         childSystemSeconds: Double,
         interruptWakeups: UInt64,
-        idleWakeups: UInt64
+        idleWakeups: UInt64,
+        childInterruptWakeups: UInt64 = 0
     ) {
         self.userSeconds = userSeconds
         self.systemSeconds = systemSeconds
@@ -30,7 +33,11 @@ public struct ResourceUsage: Sendable, Equatable {
         self.childSystemSeconds = childSystemSeconds
         self.interruptWakeups = interruptWakeups
         self.idleWakeups = idleWakeups
+        self.childInterruptWakeups = childInterruptWakeups
     }
+
+    /// Everything it ran, its reaped children included.
+    public var totalSeconds: Double { ownSeconds + childSeconds }
 
     public var ownSeconds: Double { userSeconds + systemSeconds }
     public var childSeconds: Double { childUserSeconds + childSystemSeconds }
@@ -51,8 +58,28 @@ public struct ResourceUsage: Sendable, Equatable {
             childUserSeconds: MachTime.seconds(info.ri_child_user_time),
             childSystemSeconds: MachTime.seconds(info.ri_child_system_time),
             interruptWakeups: info.ri_interrupt_wkups,
-            idleWakeups: info.ri_pkg_idle_wkups
+            idleWakeups: info.ri_pkg_idle_wkups,
+            childInterruptWakeups: info.ri_child_interrupt_wkups
         )
+    }
+
+    /// The counters of `pid`'s children still running, summed: what they
+    /// have used so far and will hand to `pid` when they are reaped.
+    public static func liveChildren(of pid: pid_t = getpid()) -> ResourceUsage {
+        var children = [pid_t](repeating: 0, count: 512)
+        let count = Int(proc_listchildpids(pid, &children, Int32(children.count * MemoryLayout<pid_t>.stride)))
+        var sum = ResourceUsage(userSeconds: 0, systemSeconds: 0, childUserSeconds: 0, childSystemSeconds: 0, interruptWakeups: 0, idleWakeups: 0)
+        for child in children.prefix(max(0, count)) where child > 0 {
+            guard let usage = current(pid: child) else { continue }
+            sum.userSeconds += usage.userSeconds
+            sum.systemSeconds += usage.systemSeconds
+            sum.childUserSeconds += usage.childUserSeconds
+            sum.childSystemSeconds += usage.childSystemSeconds
+            sum.interruptWakeups += usage.interruptWakeups
+            sum.idleWakeups += usage.idleWakeups
+            sum.childInterruptWakeups += usage.childInterruptWakeups
+        }
+        return sum
     }
 
     /// What the process used between `earlier` and this reading.
@@ -63,7 +90,8 @@ public struct ResourceUsage: Sendable, Equatable {
             childUserSeconds: childUserSeconds - earlier.childUserSeconds,
             childSystemSeconds: childSystemSeconds - earlier.childSystemSeconds,
             interruptWakeups: interruptWakeups &- earlier.interruptWakeups,
-            idleWakeups: idleWakeups &- earlier.idleWakeups
+            idleWakeups: idleWakeups &- earlier.idleWakeups,
+            childInterruptWakeups: childInterruptWakeups &- earlier.childInterruptWakeups
         )
     }
 }

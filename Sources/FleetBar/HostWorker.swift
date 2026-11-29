@@ -18,6 +18,8 @@ struct HostCard: Identifiable, Equatable {
     var consecutiveFailures: Int
     /// When the last round ended, whatever came of it.
     var lastAttempt: Date?
+    /// A server's agent; nil for This Mac.
+    var agentStatus: AgentStatus?
 
     var id: String { host.name }
 }
@@ -42,6 +44,8 @@ struct HostDetail {
     var lastAttempt: Date?
     /// Seconds the last round took.
     var lastRoundTrip: Double?
+    /// A server's agent; nil for This Mac.
+    var agentStatus: AgentStatus?
 }
 
 /// One host's sampling loop and its pacing state. The loop itself runs off
@@ -72,6 +76,7 @@ final class HostWorker {
     private(set) var history = HostHistory()
     private(set) var lastAttempt: Date?
     private(set) var lastRoundTrip: Double?
+    private(set) var agentStatus: AgentStatus?
     /// Rounds finished, readings among them and empty ones, for `--bench`.
     private(set) var counts = RoundCounts()
 
@@ -83,17 +88,18 @@ final class HostWorker {
 
     var detailVisible: Bool { !visibleDetailWindows.isEmpty }
 
-    init(host: HostEntry, controlDirectory: URL?, deliver: @escaping @Sendable (UUID, RoundReport) async -> Void) {
+    init(host: HostEntry, controlDirectory: URL?, agents: AgentBundle?, deliver: @escaping @Sendable (UUID, RoundReport) async -> Void) {
         let id = UUID()
         self.id = id
         self.host = host
+        agentStatus = host.isLocal ? nil : (agents == nil ? .off : .checking)
         // One pending trigger is enough: a trigger that arrives while a
         // round runs must not queue a second round behind it.
         let (stream, continuation) = AsyncStream<RoundRequest>.makeStream(bufferingPolicy: .bufferingNewest(1))
         triggers = continuation
         loop = Task.detached(priority: .utility) {
             await runHostLoop(
-                sampler: { HostSamplers.make(for: host, controlDirectory: controlDirectory) },
+                sampler: { HostSamplers.make(for: host, controlDirectory: controlDirectory, agents: agents) },
                 triggers: stream
             ) { report in
                 await deliver(id, report)
@@ -119,11 +125,20 @@ final class HostWorker {
         loop.cancel()
     }
 
+    /// Ends the loop after its running round, then waits for the sampler to
+    /// close what it keeps open (an agent's ssh), so `--bench` counts it.
+    func finish() async {
+        cancelTimer()
+        triggers.finish()
+        await loop.value
+    }
+
     func record(_ report: RoundReport) {
         inFlight = false
         lastFinished = .now
         lastAttempt = Date()
         lastRoundTrip = report.duration
+        if let status = report.agentStatus { agentStatus = status }
         previousOutcome = lastOutcome
         lastOutcome = report.result.outcome
         counts.rounds += 1
@@ -156,7 +171,8 @@ final class HostWorker {
             diskHistory: recent.map { DiskPoint(read: $0.diskRead, write: $0.diskWrite) },
             answered: history.samples.suffix(Self.connectivityLength).map(\.answered),
             consecutiveFailures: consecutiveFailures,
-            lastAttempt: lastAttempt
+            lastAttempt: lastAttempt,
+            agentStatus: agentStatus
         )
     }
 
@@ -167,7 +183,8 @@ final class HostWorker {
             history: history,
             consecutiveFailures: consecutiveFailures,
             lastAttempt: lastAttempt,
-            lastRoundTrip: lastRoundTrip
+            lastRoundTrip: lastRoundTrip,
+            agentStatus: agentStatus
         )
     }
 

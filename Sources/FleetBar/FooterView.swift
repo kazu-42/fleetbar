@@ -28,6 +28,7 @@ struct FooterView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            AgentSettings(model: model)
             HStack(spacing: 8) {
                 Menu("ホストを追加") {
                     if model.canAddThisMac {
@@ -79,5 +80,57 @@ struct FooterView: View {
             }
         }
         .controlSize(.small)
+    }
+}
+
+/// The servers' agent: the switch, and where each server's agent stands.
+struct AgentSettings: View {
+    let model: MonitorModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Toggle("サーバーでエージェントを使う", isOn: Binding(get: { model.agentsEnabled }, set: { model.setAgentsEnabled($0) }))
+                .toggleStyle(.checkbox)
+                .help("各サーバーの ssh 接続の上で FleetBar のエージェント（~/.local/bin/fleetbar-agent）を動かし、ラウンドごとにコマンドを起動せずに読みます。無いか古ければ自動で入れ、使えない時は MachineStatus のコマンドで読みます。")
+            ForEach(model.cards.filter { !$0.host.isLocal }) { card in
+                HStack(spacing: 6) {
+                    Text(card.host.name)
+                        .foregroundStyle(.secondary)
+                    Text(card.agentStatus.map(AgentPath.settingsLine) ?? "—")
+                        .foregroundStyle(card.agentStatus.map(AgentPath.isProblem) == true ? Color(nsColor: .systemOrange) : .primary)
+                }
+                .font(.caption)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .help(card.agentStatus.map(AgentPath.description) ?? "")
+            }
+        }
+    }
+}
+
+/// How a host is read, in words.
+enum AgentPath {
+    /// The settings' line for a server's agent.
+    static func settingsLine(_ status: AgentStatus) -> String {
+        switch status {
+        case .inUse, .checking, .installing, .off: status.summary
+        case .failed, .unsupported: status.summary + "（MachineStatus で取得）"
+        }
+    }
+
+    static func isProblem(_ status: AgentStatus) -> Bool {
+        switch status {
+        case .failed, .unsupported: true
+        case .inUse, .checking, .installing, .off: false
+        }
+    }
+
+    /// The detail window's 「取得方法」.
+    static func description(_ status: AgentStatus) -> String {
+        switch status {
+        case let .inUse(version): "fleetbar-agent \(version)（ssh のチャネルで常駐、ラウンドごとのコマンド起動なし）"
+        case .off: "ssh（MachineStatus）· エージェントはオフ"
+        default: "ssh（MachineStatus）· エージェント: \(status.summary)"
+        }
     }
 }
