@@ -63,6 +63,22 @@ public enum Format {
         seconds >= 60 && seconds % 60 == 0 ? "\(seconds / 60)分" : "\(seconds)秒"
     }
 
+    /// Bytes as df figures, the way MachineStatus formats them: "512K",
+    /// "935M", "98G", "1.8T" (powers of 1024, one decimal below ten).
+    public static func dfSize(_ bytes: Double) -> String {
+        let units = ["K", "M", "G", "T", "P"]
+        var value = (max(0, bytes) / 1024).rounded(.down)
+        var index = 0
+        while value >= 1024, index < units.count - 1 {
+            value /= 1024
+            index += 1
+        }
+        if index == 0 || value >= 10 {
+            return "\(Int(value.rounded()))\(units[index])"
+        }
+        return String(format: "%.1f%@", value, units[index])
+    }
+
     /// Reads MachineStatus's df figures ("935M", "98G", "1.8T", powers of
     /// 1024) back into bytes.
     public static func parseDfSize(_ text: String) -> Double? {

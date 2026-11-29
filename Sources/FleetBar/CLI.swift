@@ -26,7 +26,7 @@ enum CLI {
                 let hosts = try store.load()
                 let controlDirectory = CommandRunner.prepareControlDirectory()
                 let summaries = await HostSummary.sample(hosts) { host in
-                    CommandRunner.runner(for: host, controlDirectory: controlDirectory)
+                    HostSamplers.make(for: host, controlDirectory: controlDirectory)
                 }
                 FileHandle.standardOutput.write(try HostSummary.encode(summaries))
             case let .bench(popoverOpen, seconds):

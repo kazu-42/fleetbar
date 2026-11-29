@@ -24,7 +24,7 @@ final class HostWorker {
 
     let id: UUID
     let host: HostEntry
-    private let triggers: AsyncStream<Void>.Continuation
+    private let triggers: AsyncStream<RoundRequest>.Continuation
     private let loop: Task<Void, Never>
 
     /// The sleeping task that starts the next round.
@@ -50,23 +50,26 @@ final class HostWorker {
         let id = UUID()
         self.id = id
         self.host = host
-        let runner = CommandRunner.runner(for: host, controlDirectory: controlDirectory)
         // One pending trigger is enough: a trigger that arrives while a
         // round runs must not queue a second round behind it.
-        let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let (stream, continuation) = AsyncStream<RoundRequest>.makeStream(bufferingPolicy: .bufferingNewest(1))
         triggers = continuation
         loop = Task.detached(priority: .utility) {
-            await runHostLoop(runner: runner, triggers: stream) { result in
+            await runHostLoop(
+                sampler: { HostSamplers.make(for: host, controlDirectory: controlDirectory) },
+                triggers: stream
+            ) { result in
                 await deliver(id, result)
             }
         }
     }
 
-    /// Starts a round now. The caller checks `inFlight` first.
-    func trigger() {
+    /// Starts a round now; `processes` while the popover shows them. The
+    /// caller checks `inFlight` first.
+    func trigger(processes: Bool) {
         cancelTimer()
         inFlight = true
-        triggers.yield()
+        triggers.yield(RoundRequest(processes: processes))
     }
 
     func cancelTimer() {

@@ -156,9 +156,10 @@ final class MonitorModel {
 
     /// Starts a round now unless paused or one is already running; the
     /// running round's result schedules the next one with the new context.
+    /// Only rounds of an open popover list processes.
     private func kick(_ worker: HostWorker) {
         guard !stopped, pauseReasons.isEmpty, !worker.inFlight else { return }
-        worker.trigger()
+        worker.trigger(processes: popoverOpen)
     }
 
     /// Arms the worker's next round, counted from the end of its last one,

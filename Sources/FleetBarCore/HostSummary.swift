@@ -1,5 +1,4 @@
 import Foundation
-import MachineStatus
 
 /// One host in `FleetBar --json`, the snapshot agents read to decide where
 /// to place work. Fields a host could not report are left out.
@@ -26,7 +25,8 @@ public struct HostSummary: Codable, Sendable, Equatable {
     public struct Disk: Codable, Sendable, Equatable {
         public var mountPoint: String
         public var usedPercent: Double
-        /// Parsed from df's rounded figures: two or three significant digits.
+        /// Exact for this Mac; for a remote host parsed from df's rounded
+        /// figures, two or three significant digits.
         public var sizeBytes: Int64
         public var usedBytes: Int64
         public var availableBytes: Int64
@@ -65,23 +65,23 @@ public struct HostSummary: Codable, Sendable, Equatable {
 
     /// Samples every host at once: a baseline round, a second one a moment
     /// later for the CPU and network rates (a third if the clock did not
-    /// move), in the order of `hosts`.
+    /// move), in the order of `hosts`. The rounds ask for processes, as the
+    /// open popover does.
     public static func sample(
         _ hosts: [HostEntry],
         interval: Duration = .seconds(1),
-        runner: @Sendable (HostEntry) -> ServerStatusSampler.Runner
+        sampler makeSampler: @escaping @Sendable (HostEntry) -> any HostSampler
     ) async -> [HostSummary] {
         await withTaskGroup(of: (Int, HostSummary).self) { group in
             for (index, host) in hosts.enumerated() {
-                let run = runner(host)
                 group.addTask {
-                    let sampler = ServerStatusSampler()
-                    var cores: Int?
-                    var result = await sampleRound(sampler, cores: &cores, runner: run)
+                    let sampler = makeSampler(host)
+                    let request = RoundRequest(processes: true)
+                    var result = await sampler.sample(request)
                     var rounds = 1
                     while result == .baseline, rounds < 3 {
                         try? await Task.sleep(for: interval)
-                        result = await sampleRound(sampler, cores: &cores, runner: run)
+                        result = await sampler.sample(request)
                         rounds += 1
                     }
                     return (index, HostSummary(name: host.name, result: result))

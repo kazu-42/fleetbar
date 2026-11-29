@@ -30,27 +30,71 @@ public struct HostReading: Sendable, Equatable {
     /// When the round finished.
     public var date: Date
 
-    public init(status: ServerStatus, kernel: String?, cores: Int?, date: Date) {
-        hostname = status.system.hostname
-        release = status.system.releaseName
+    public init(
+        hostname: String,
+        release: String,
+        kernel: String?,
+        uptimeSeconds: Double,
+        cpuPercent: Double,
+        cores: Int?,
+        load1: Double,
+        load5: Double,
+        load15: Double,
+        memoryUsedBytes: Double,
+        memoryTotalBytes: Double,
+        swapUsedBytes: Double,
+        swapTotalBytes: Double,
+        disks: [DiskUsage],
+        receiveBytesPerSecond: Int?,
+        transmitBytesPerSecond: Int?,
+        topProcesses: [ProcessUsage],
+        date: Date
+    ) {
+        self.hostname = hostname
+        self.release = release
         self.kernel = kernel
-        uptimeSeconds = status.system.uptimeSec
-        cpuPercent = Double(status.processor.summary.sumUsed)
+        self.uptimeSeconds = uptimeSeconds
+        self.cpuPercent = cpuPercent
         self.cores = cores
-        load1 = Self.rounded(status.system.load1)
-        load5 = Self.rounded(status.system.load5)
-        load15 = Self.rounded(status.system.load15)
-        // MachineStatus keeps memory in kB; phyUsed is the used fraction.
-        memoryTotalBytes = status.memory.memTotal * 1024
-        memoryUsedBytes = status.memory.phyUsed * memoryTotalBytes
-        swapTotalBytes = status.memory.swapTotal * 1024
-        swapUsedBytes = max(0, status.memory.swapTotal - status.memory.swapFree) * 1024
-        disks = DiskFilter.disks(status.fileSystem.elements)
-        let network = NetworkFilter.totals(status.network.elements)
-        receiveBytesPerSecond = network?.receive
-        transmitBytesPerSecond = network?.transmit
-        topProcesses = status.processes.byCPU.prefix(3).map(ProcessUsage.init)
+        self.load1 = load1
+        self.load5 = load5
+        self.load15 = load15
+        self.memoryUsedBytes = memoryUsedBytes
+        self.memoryTotalBytes = memoryTotalBytes
+        self.swapUsedBytes = swapUsedBytes
+        self.swapTotalBytes = swapTotalBytes
+        self.disks = disks
+        self.receiveBytesPerSecond = receiveBytesPerSecond
+        self.transmitBytesPerSecond = transmitBytesPerSecond
+        self.topProcesses = topProcesses
         self.date = date
+    }
+
+    /// From one round of MachineStatus, which keeps memory in kB and the
+    /// used share as a fraction.
+    public init(status: ServerStatus, kernel: String?, cores: Int?, date: Date) {
+        let memoryTotal = status.memory.memTotal * 1024
+        let network = NetworkFilter.totals(status.network.elements)
+        self.init(
+            hostname: status.system.hostname,
+            release: status.system.releaseName,
+            kernel: kernel,
+            uptimeSeconds: status.system.uptimeSec,
+            cpuPercent: Double(status.processor.summary.sumUsed),
+            cores: cores,
+            load1: Self.roundedLoad(Double(status.system.load1)),
+            load5: Self.roundedLoad(Double(status.system.load5)),
+            load15: Self.roundedLoad(Double(status.system.load15)),
+            memoryUsedBytes: status.memory.phyUsed * memoryTotal,
+            memoryTotalBytes: memoryTotal,
+            swapUsedBytes: max(0, status.memory.swapTotal - status.memory.swapFree) * 1024,
+            swapTotalBytes: status.memory.swapTotal * 1024,
+            disks: DiskFilter.disks(status.fileSystem.elements),
+            receiveBytesPerSecond: network?.receive,
+            transmitBytesPerSecond: network?.transmit,
+            topProcesses: status.processes.byCPU.prefix(3).map(ProcessUsage.init),
+            date: date
+        )
     }
 
     /// Load over logical CPUs: above 1 means work is waiting.
@@ -63,9 +107,9 @@ public struct HostReading: Sendable, Equatable {
         memoryTotalBytes > 0 ? min(1, memoryUsedBytes / memoryTotalBytes) : 0
     }
 
-    /// Load averages arrive as Float; two decimals is all `uptime` prints.
-    private static func rounded(_ value: Float) -> Double {
-        (Double(value) * 100).rounded() / 100
+    /// Two decimals, all `uptime` prints.
+    public static func roundedLoad(_ value: Double) -> Double {
+        (value * 100).rounded() / 100
     }
 }
 
@@ -135,24 +179,5 @@ public func sampleRound(
             cores = Int(output.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0 > 0 ? $0 : nil }
         }
         return .reading(HostReading(status: status, kernel: sampler.kernelName, cores: cores, date: now()))
-    }
-}
-
-/// The loop that owns one host's sampler. It runs a round each time
-/// `triggers` yields and hands the result to `deliver`, until the stream
-/// ends or the task is cancelled. The sampler and the core count stay
-/// local to this loop, which calls them serially, as the sampler requires;
-/// only `Sendable` results leave it.
-public func runHostLoop(
-    runner: @escaping ServerStatusSampler.Runner,
-    triggers: AsyncStream<Void>,
-    deliver: @escaping @Sendable (RoundResult) async -> Void
-) async {
-    let sampler = ServerStatusSampler()
-    var cores: Int?
-    for await _ in triggers {
-        let result = await sampleRound(sampler, cores: &cores, runner: runner)
-        if Task.isCancelled { break }
-        await deliver(result)
     }
 }

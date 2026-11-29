@@ -20,6 +20,11 @@ public enum ProcessRunner {
         launches.withLock { $0 }
     }
 
+    /// Told the path of every program `run` is asked to start from the task
+    /// that set it, or one of its child tasks. The tests use it to show
+    /// that reading this Mac starts no process.
+    @TaskLocal public static var launchObserver: (@Sendable (String) -> Void)?
+
     static func countLaunch() {
         launches.withLock { $0 += 1 }
     }
@@ -30,6 +35,7 @@ public enum ProcessRunner {
     /// a missing tool fails the monitor script's last command, not the
     /// sections before it, and the parsers judge each section on its own.
     public static func run(_ executable: String, arguments: [String], timeout: TimeInterval) async -> String {
+        launchObserver?(executable)
         let call = ProcessCall(executable: executable, arguments: arguments)
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in

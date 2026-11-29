@@ -134,16 +134,14 @@ private actor FakeLinuxServer {
     }
 
     @Test func summariesReportUnreachableHosts() async {
-        let runner: @Sendable (HostEntry) -> ServerStatusSampler.Runner = { host in
-            guard host.name != "Down" else { return { _ in "" } }
-            let server = FakeLinuxServer()
-            return { await server.respond(to: $0) }
-        }
         let summaries = await HostSummary.sample(
             [HostEntry(name: "Down", ssh: "down"), HostEntry(name: "Fake", ssh: "fake")],
-            interval: .milliseconds(10),
-            runner: runner
-        )
+            interval: .milliseconds(10)
+        ) { host in
+            guard host.name != "Down" else { return RemoteHostSampler { _ in "" } }
+            let server = FakeLinuxServer()
+            return RemoteHostSampler { await server.respond(to: $0) }
+        }
         #expect(summaries.map(\.name) == ["Down", "Fake"])
         #expect(summaries[0] == HostSummary(name: "Down", result: .empty))
         #expect(summaries[0].reachable == false)
