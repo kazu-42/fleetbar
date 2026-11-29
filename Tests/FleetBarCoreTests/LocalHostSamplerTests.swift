@@ -445,7 +445,8 @@ private final class FakeMac: LocalSource {
         #expect(new.cores == old.cores)
         #expect(new.memoryTotalBytes == old.memoryTotalBytes)
         #expect(abs(new.swapTotalBytes - old.swapTotalBytes) < 65_536)
-        #expect(abs(new.uptimeSeconds - old.uptimeSeconds) < 5)
+        // Under load the shell round can end seconds after the native one.
+        #expect(abs(new.uptimeSeconds - old.uptimeSeconds) < 5 + abs(new.date.timeIntervalSince(old.date)))
         #expect(new.disks.map(\.mountPoint) == old.disks.map(\.mountPoint))
         for (native, df) in zip(new.disks, old.disks) {
             #expect(native.size == df.size)
