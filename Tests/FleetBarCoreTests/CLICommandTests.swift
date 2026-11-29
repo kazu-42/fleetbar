@@ -22,9 +22,11 @@ import Testing
     }
 
     @Test func benchTakesThePopoverStateAndSeconds() {
-        #expect(CLICommand.parse(["--bench", "open", "90"]) == .command(.bench(popoverOpen: true, seconds: 90)))
-        #expect(CLICommand.parse(["--bench", "closed", "1"]) == .command(.bench(popoverOpen: false, seconds: 1)))
-        #expect(CLICommand.parse(["--bench=closed", "86400"]) == .command(.bench(popoverOpen: false, seconds: 86_400)))
+        #expect(CLICommand.parse(["--bench", "open", "90"]) == .command(.bench(.open, seconds: 90)))
+        #expect(CLICommand.parse(["--bench", "closed", "1"]) == .command(.bench(.closed, seconds: 1)))
+        #expect(CLICommand.parse(["--bench=closed", "86400"]) == .command(.bench(.closed, seconds: 86_400)))
+        #expect(CLICommand.parse(["--bench", "detail", "90", "--host", "This Mac"]) == .command(.bench(.detail(host: "This Mac"), seconds: 90)))
+        #expect(CLICommand.parse(["--bench", "detail", "90", "--host=Build VM"]) == .command(.bench(.detail(host: "Build VM"), seconds: 90)))
     }
 
     @Test(arguments: [
@@ -33,6 +35,8 @@ import Testing
         ["--bench"], ["--bench", "open"], ["--bench", "half", "90"], ["--bench", "90", "open"],
         ["--bench", "open", "0"], ["--bench", "open", "-5"], ["--bench", "open", "1.5"],
         ["--bench", "open", "86401"], ["--bench", "open", "90", "extra"],
+        ["--bench", "detail", "90"], ["--bench", "detail", "90", "--host"], ["--bench", "detail", "90", "--hots", "x"],
+        ["--bench", "detail", "90", "--host="], ["--bench", "open", "90", "--host", "x"],
     ])
     func mistakesAreReportedNotIgnored(arguments: [String]) {
         guard case .invalid = CLICommand.parse(arguments) else {

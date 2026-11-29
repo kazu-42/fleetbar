@@ -29,8 +29,8 @@ enum CLI {
                     HostSamplers.make(for: host, controlDirectory: controlDirectory)
                 }
                 FileHandle.standardOutput.write(try HostSummary.encode(summaries))
-            case let .bench(popoverOpen, seconds):
-                return await Bench.run(popoverOpen: popoverOpen, seconds: seconds)
+            case let .bench(mode, seconds):
+                return await Bench.run(mode: mode, seconds: seconds)
             }
             return 0
         } catch {

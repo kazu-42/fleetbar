@@ -8,12 +8,21 @@ public enum CLICommand: Sendable, Equatable {
     case listHosts
     case json
     /// Run the host loops headless with the popover held open or closed,
-    /// then report FleetBar's own CPU time, its children's and wake-ups.
-    case bench(popoverOpen: Bool, seconds: Int)
+    /// or one host's detail window held visible, then report FleetBar's
+    /// own CPU time, its children's and wake-ups.
+    case bench(BenchMode, seconds: Int)
     case help
 
     /// The longest `--bench` run: a day.
     public static let benchLimit = 86_400
+
+    /// What `--bench` holds on screen.
+    public enum BenchMode: Sendable, Equatable {
+        case closed
+        case open
+        /// The popover closed and this host's detail window visible.
+        case detail(host: String)
+    }
 
     public enum Parsed: Sendable, Equatable {
         /// No FleetBar flag: start the menu bar app.
@@ -30,8 +39,10 @@ public enum CLICommand: Sendable, Equatable {
       FleetBar --list-hosts             print NAME<TAB>local or NAME<TAB>ssh:ALIAS
       FleetBar --json                   sample every host twice and print a JSON array
       FleetBar --bench open|closed SECONDS
-                                        run the host loops headless with the popover open
-                                        or closed, then print FleetBar's CPU time and wake-ups
+      FleetBar --bench detail SECONDS --host NAME
+                                        run the host loops headless with the popover open or
+                                        closed, or NAME's detail window visible, then print
+                                        FleetBar's CPU time and wake-ups
     Hosts are kept in ~/Library/Application Support/FleetBar/hosts.json.
     """
 
@@ -65,14 +76,25 @@ public enum CLICommand: Sendable, Equatable {
         case "--json" where inlineValue == nil:
             command = .json
         case "--bench":
-            let states = ["open": true, "closed": false]
-            guard let state = value(), let popoverOpen = states[state] else {
-                return .invalid("--bench needs open or closed, then SECONDS")
+            guard let state = value(), ["open", "closed", "detail"].contains(state) else {
+                return .invalid("--bench needs open, closed or detail, then SECONDS")
             }
             guard let text = rest.popFirst(), let seconds = Int(text), (1 ... benchLimit).contains(seconds) else {
                 return .invalid("--bench needs SECONDS from 1 to \(benchLimit)")
             }
-            command = .bench(popoverOpen: popoverOpen, seconds: seconds)
+            switch state {
+            case "open":
+                command = .bench(.open, seconds: seconds)
+            case "closed":
+                command = .bench(.closed, seconds: seconds)
+            default:
+                guard let hostFlag = rest.popFirst() else { return .invalid("--bench detail needs --host NAME") }
+                let (hostName, inlineHost) = splitFlag(hostFlag)
+                guard hostName == "--host", let host = inlineHost ?? rest.popFirst(), !host.isEmpty else {
+                    return .invalid("--bench detail needs --host NAME")
+                }
+                command = .bench(.detail(host: host), seconds: seconds)
+            }
         case "--help" where inlineValue == nil, "-h":
             command = .help
         default:

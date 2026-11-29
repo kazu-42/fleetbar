@@ -71,8 +71,9 @@ import Testing
 
     private func report(window: Double = 90) -> BenchReport {
         BenchReport(
-            popoverOpen: false,
-            interval: 30,
+            mode: .closed,
+            openInterval: 3,
+            closedInterval: 30,
             lowPowerMode: false,
             warmup: 2.4,
             window: window,

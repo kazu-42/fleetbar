@@ -20,6 +20,8 @@ final class MonitorModel {
 
     private(set) var icon = MenuBarIcon.gauge(.empty)
     private(set) var cards: [HostCard] = []
+    /// What each detail window on screen shows, by host name.
+    private(set) var details: [String: HostDetail] = [:]
     /// hosts.json could not be read or written.
     private(set) var hostsError: String?
     private(set) var openInterval: Int
@@ -142,11 +144,36 @@ final class MonitorModel {
         workers.forEach(scheduleNext)
     }
 
+    /// One of `host`'s detail windows came on screen or went off it
+    /// (closed, minimised, fully covered). While one is visible that host
+    /// runs at the open interval with the detail probes; the others keep
+    /// their own pace.
+    func setDetailVisible(_ visible: Bool, host name: String, window: Int) {
+        guard let worker = workers.first(where: { $0.host.name == name }) else { return }
+        let wasVisible = worker.detailVisible
+        if visible {
+            worker.visibleDetailWindows.insert(window)
+        } else {
+            worker.visibleDetailWindows.remove(window)
+        }
+        guard worker.detailVisible != wasVisible else { return }
+        logger.info("Detail window of \(name, privacy: .public) \(visible ? "visible" : "hidden", privacy: .public)")
+        if worker.detailVisible {
+            details[name] = worker.detail
+            kick(worker)
+        } else {
+            details[name] = nil
+            scheduleNext(worker)
+        }
+    }
+
     // MARK: - Pacing
 
-    private var context: RefreshContext {
+    /// The pace of one host: the open interval while the popover or that
+    /// host's detail window is on screen.
+    private func context(for worker: HostWorker) -> RefreshContext {
         RefreshContext(
-            popoverOpen: popoverOpen,
+            popoverOpen: popoverOpen || worker.detailVisible,
             lowPowerMode: lowPowerMode,
             paused: !pauseReasons.isEmpty,
             openInterval: openInterval,
@@ -156,10 +183,11 @@ final class MonitorModel {
 
     /// Starts a round now unless paused or one is already running; the
     /// running round's result schedules the next one with the new context.
-    /// Only rounds of an open popover list processes.
+    /// Only rounds someone looks at list processes, and only a visible
+    /// detail window runs the detail probes.
     private func kick(_ worker: HostWorker) {
         guard !stopped, pauseReasons.isEmpty, !worker.inFlight else { return }
-        worker.trigger(processes: popoverOpen)
+        worker.trigger(RoundRequest(processes: popoverOpen || worker.detailVisible, detail: worker.detailVisible))
     }
 
     /// Arms the worker's next round, counted from the end of its last one,
@@ -171,6 +199,7 @@ final class MonitorModel {
             kick(worker)
             return
         }
+        let context = context(for: worker)
         guard let delay = RefreshPolicy.delay(
             after: outcome,
             previous: worker.previousOutcome,
@@ -184,7 +213,7 @@ final class MonitorModel {
             kick(worker)
             return
         }
-        let tolerance = RefreshPolicy.tolerance(for: delay, popoverOpen: popoverOpen)
+        let tolerance = RefreshPolicy.tolerance(for: delay, popoverOpen: context.popoverOpen)
         worker.timer = Task { [weak self, weak worker] in
             try? await Task.sleep(for: .seconds(remaining), tolerance: .seconds(tolerance))
             guard !Task.isCancelled, let self, let worker else { return }
@@ -197,7 +226,7 @@ final class MonitorModel {
         // A worker removed while its round ran is gone; drop the result.
         guard let worker = workers.first(where: { $0.id == workerID }) else { return }
         let failuresBefore = worker.consecutiveFailures
-        worker.record(result)
+        worker.record(report)
         // Debug level costs nothing unless streamed: `log stream --level debug
         // --predicate 'subsystem == "local.fleetbar.FleetBar"'` shows the pace.
         logger.debug("Round \(String(describing: result.outcome), privacy: .public) for \(worker.host.name, privacy: .public), failures \(worker.consecutiveFailures), popover \(self.popoverOpen ? "open" : "closed", privacy: .public)")
@@ -209,6 +238,9 @@ final class MonitorModel {
         updateIcon()
         if popoverOpen {
             publishCard(of: worker)
+        }
+        if worker.detailVisible {
+            details[worker.host.name] = worker.detail
         }
         scheduleNext(worker)
     }
@@ -299,6 +331,7 @@ final class MonitorModel {
         }
         for worker in workers where !next.contains(where: { $0 === worker }) {
             worker.stop()
+            details[worker.host.name] = nil
         }
         workers = next
         for worker in workers where worker.lastOutcome == nil {
@@ -349,14 +382,20 @@ final class MonitorModel {
 
     // MARK: - Headless (--bench)
 
-    /// Starts every host with the popover held open or closed and without
-    /// the system and hosts.json observers, so nothing changes the pace.
-    func startHeadless(popoverOpen open: Bool) {
+    /// Starts every host with the popover held open or closed, or one
+    /// host's detail window held visible, and without the system and
+    /// hosts.json observers, so nothing changes the pace. False when
+    /// `detailHost` is not monitored.
+    func startHeadless(popoverOpen open: Bool, detailHost: String? = nil) -> Bool {
         if open {
             setPopoverOpen(true)
         } else {
             reloadHosts()
         }
+        guard let detailHost else { return true }
+        guard workers.contains(where: { $0.host.name == detailHost }) else { return false }
+        setDetailVisible(true, host: detailHost, window: 0)
+        return true
     }
 
     /// Every host has finished a round past its first baseline.

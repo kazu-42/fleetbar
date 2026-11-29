@@ -19,9 +19,11 @@ public struct BenchReport: Sendable, Equatable {
         }
     }
 
-    public var popoverOpen: Bool
-    /// Seconds between a healthy host's rounds in that state.
-    public var interval: Double
+    public var mode: CLICommand.BenchMode
+    /// Seconds between a healthy host's rounds while it is looked at, and
+    /// while it is not.
+    public var openInterval: Double
+    public var closedInterval: Double
     public var lowPowerMode: Bool
     /// Seconds until every host had a round past its baseline; not measured.
     public var warmup: Double
@@ -34,8 +36,9 @@ public struct BenchReport: Sendable, Equatable {
     public var hosts: [Host]
 
     public init(
-        popoverOpen: Bool,
-        interval: Double,
+        mode: CLICommand.BenchMode,
+        openInterval: Double,
+        closedInterval: Double,
         lowPowerMode: Bool,
         warmup: Double,
         window: Double,
@@ -43,8 +46,9 @@ public struct BenchReport: Sendable, Equatable {
         processesStarted: Int,
         hosts: [Host]
     ) {
-        self.popoverOpen = popoverOpen
-        self.interval = interval
+        self.mode = mode
+        self.openInterval = openInterval
+        self.closedInterval = closedInterval
         self.lowPowerMode = lowPowerMode
         self.warmup = warmup
         self.window = window
@@ -65,9 +69,13 @@ public struct BenchReport: Sendable, Equatable {
         func pad(_ text: String) -> String {
             text.padding(toLength: nameWidth, withPad: " ", startingAt: 0)
         }
+        let state = switch mode {
+        case .closed: "popover closed, rounds every \(Self.seconds(closedInterval))"
+        case .open: "popover open, rounds every \(Self.seconds(openInterval))"
+        case let .detail(host): "detail window of \(host) visible, rounds every \(Self.seconds(openInterval)) for it and \(Self.seconds(closedInterval)) for the others"
+        }
         var lines = [
-            "FleetBar bench: popover \(popoverOpen ? "open" : "closed"), rounds every \(Self.seconds(interval))"
-                + " (Low Power Mode \(lowPowerMode ? "on" : "off")), \(hosts.count) host\(hosts.count == 1 ? "" : "s")",
+            "FleetBar bench: \(state) (Low Power Mode \(lowPowerMode ? "on" : "off")), \(hosts.count) host\(hosts.count == 1 ? "" : "s")",
             String(format: "warm-up %.1f s, then a window of %.1f s", warmup, window),
             "",
             pad("host") + "rounds  readings  failures",

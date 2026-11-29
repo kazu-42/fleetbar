@@ -10,7 +10,7 @@ import Foundation
 enum Bench {
     static let warmupLimit: Duration = .seconds(30)
 
-    static func run(popoverOpen: Bool, seconds: Int) async -> Int32 {
+    static func run(mode: CLICommand.BenchMode, seconds: Int) async -> Int32 {
         let store = HostStore()
         do {
             _ = try store.load()
@@ -21,7 +21,12 @@ enum Bench {
         let model = MonitorModel(store: store, defaults: appDefaults)
         let clock = ContinuousClock()
         let warmupStart = clock.now
-        model.startHeadless(popoverOpen: popoverOpen)
+        var detailHost: String?
+        if case let .detail(host) = mode { detailHost = host }
+        guard model.startHeadless(popoverOpen: mode == .open, detailHost: detailHost) else {
+            FileHandle.standardError.write(Data("FleetBar: no host named \"\(detailHost ?? "")\" in \(store.url.path)\n".utf8))
+            return 1
+        }
         while !model.everyHostSampled, clock.now - warmupStart < warmupLimit {
             try? await Task.sleep(for: .milliseconds(100))
         }
@@ -38,16 +43,19 @@ enum Bench {
         let window = clock.now - start
         guard let after = ResourceUsage.current() else { return unreadable() }
 
-        let context = RefreshContext(
-            popoverOpen: popoverOpen,
-            lowPowerMode: model.lowPowerMode,
-            paused: false,
-            openInterval: model.openInterval,
-            closedInterval: model.closedInterval
-        )
+        func interval(open: Bool) -> Double {
+            RefreshPolicy.interval(RefreshContext(
+                popoverOpen: open,
+                lowPowerMode: model.lowPowerMode,
+                paused: false,
+                openInterval: model.openInterval,
+                closedInterval: model.closedInterval
+            ))
+        }
         let report = BenchReport(
-            popoverOpen: popoverOpen,
-            interval: RefreshPolicy.interval(context),
+            mode: mode,
+            openInterval: interval(open: true),
+            closedInterval: interval(open: false),
             lowPowerMode: model.lowPowerMode,
             warmup: warmup.seconds,
             window: window.seconds,

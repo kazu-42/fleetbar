@@ -8,6 +8,8 @@ struct HostCard: Identifiable, Equatable {
     var reading: HostReading?
     /// CPU percent of the last rounds, oldest first.
     var cpuHistory: [Double]
+    /// Down and up of the last rounds, oldest first, in bytes per second.
+    var networkHistory: [NetworkPoint]
     var consecutiveFailures: Int
     /// When the last round ended, whatever came of it.
     var lastAttempt: Date?
@@ -15,11 +17,29 @@ struct HostCard: Identifiable, Equatable {
     var id: String { host.name }
 }
 
+struct NetworkPoint: Equatable {
+    var receive: Double
+    var transmit: Double
+}
+
+/// What a host's detail window shows. Published only while one of its
+/// windows is on screen.
+struct HostDetail {
+    var host: HostEntry
+    var reading: HostReading?
+    var history: HostHistory
+    var consecutiveFailures: Int
+    var lastAttempt: Date?
+    /// Seconds the last round took.
+    var lastRoundTrip: Double?
+}
+
 /// One host's sampling loop and its pacing state. The loop itself runs off
 /// the main actor and owns the sampler; this object only starts rounds
 /// and keeps what they returned.
 @MainActor
 final class HostWorker {
+    /// Rounds the card's sparklines show.
     static let historyLength = 40
 
     let id: UUID
@@ -29,14 +49,17 @@ final class HostWorker {
 
     /// The sleeping task that starts the next round.
     var timer: Task<Void, Never>?
+    /// The detail windows of this host now on screen (window numbers).
+    var visibleDetailWindows: Set<Int> = []
     private(set) var inFlight = false
     private(set) var lastFinished: ContinuousClock.Instant?
     private(set) var lastOutcome: RoundOutcome?
     private(set) var previousOutcome: RoundOutcome?
     private(set) var consecutiveFailures = 0
     private(set) var reading: HostReading?
-    private(set) var cpuHistory: [Double] = []
+    private(set) var history = HostHistory()
     private(set) var lastAttempt: Date?
+    private(set) var lastRoundTrip: Double?
     /// Rounds finished, readings among them and empty ones, for `--bench`.
     private(set) var counts = RoundCounts()
 
@@ -45,6 +68,8 @@ final class HostWorker {
         var readings = 0
         var failures = 0
     }
+
+    var detailVisible: Bool { !visibleDetailWindows.isEmpty }
 
     init(host: HostEntry, controlDirectory: URL?, deliver: @escaping @Sendable (UUID, RoundReport) async -> Void) {
         let id = UUID()
@@ -64,12 +89,11 @@ final class HostWorker {
         }
     }
 
-    /// Starts a round now; `processes` while the popover shows them. The
-    /// caller checks `inFlight` first.
-    func trigger(processes: Bool) {
+    /// Starts a round now. The caller checks `inFlight` first.
+    func trigger(_ request: RoundRequest) {
         cancelTimer()
         inFlight = true
-        triggers.yield(RoundRequest(processes: processes))
+        triggers.yield(request)
     }
 
     func cancelTimer() {
@@ -83,22 +107,20 @@ final class HostWorker {
         loop.cancel()
     }
 
-    func record(_ result: RoundResult) {
+    func record(_ report: RoundReport) {
         inFlight = false
         lastFinished = .now
         lastAttempt = Date()
+        lastRoundTrip = report.duration
         previousOutcome = lastOutcome
-        lastOutcome = result.outcome
+        lastOutcome = report.result.outcome
         counts.rounds += 1
-        switch result {
+        history.record(report)
+        switch report.result {
         case let .reading(reading):
             counts.readings += 1
             consecutiveFailures = 0
             self.reading = reading
-            cpuHistory.append(reading.cpuPercent)
-            if cpuHistory.count > Self.historyLength {
-                cpuHistory.removeFirst(cpuHistory.count - Self.historyLength)
-            }
         case .baseline:
             // The host answered; the rates follow in the quick retry.
             consecutiveFailures = 0
@@ -113,12 +135,25 @@ final class HostWorker {
     }
 
     var card: HostCard {
-        HostCard(
+        let recent = history.samples.suffix(Self.historyLength * 2).filter { $0.cpu != nil }.suffix(Self.historyLength)
+        return HostCard(
             host: host,
             reading: reading,
-            cpuHistory: cpuHistory,
+            cpuHistory: recent.compactMap(\.cpu),
+            networkHistory: recent.map { NetworkPoint(receive: $0.receive ?? 0, transmit: $0.transmit ?? 0) },
             consecutiveFailures: consecutiveFailures,
             lastAttempt: lastAttempt
+        )
+    }
+
+    var detail: HostDetail {
+        HostDetail(
+            host: host,
+            reading: reading,
+            history: history,
+            consecutiveFailures: consecutiveFailures,
+            lastAttempt: lastAttempt,
+            lastRoundTrip: lastRoundTrip
         )
     }
 
