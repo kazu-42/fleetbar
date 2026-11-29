@@ -37,6 +37,14 @@ final class HostWorker {
     private(set) var reading: HostReading?
     private(set) var cpuHistory: [Double] = []
     private(set) var lastAttempt: Date?
+    /// Rounds finished, readings among them and empty ones, for `--bench`.
+    private(set) var counts = RoundCounts()
+
+    struct RoundCounts: Equatable {
+        var rounds = 0
+        var readings = 0
+        var failures = 0
+    }
 
     init(host: HostEntry, controlDirectory: URL?, deliver: @escaping @Sendable (UUID, RoundResult) async -> Void) {
         let id = UUID()
@@ -78,8 +86,10 @@ final class HostWorker {
         lastAttempt = Date()
         previousOutcome = lastOutcome
         lastOutcome = result.outcome
+        counts.rounds += 1
         switch result {
         case let .reading(reading):
+            counts.readings += 1
             consecutiveFailures = 0
             self.reading = reading
             cpuHistory.append(reading.cpuPercent)
@@ -90,8 +100,13 @@ final class HostWorker {
             // The host answered; the rates follow in the quick retry.
             consecutiveFailures = 0
         case .empty:
+            counts.failures += 1
             consecutiveFailures += 1
         }
+    }
+
+    func resetCounts() {
+        counts = RoundCounts()
     }
 
     var card: HostCard {

@@ -7,7 +7,13 @@ public enum CLICommand: Sendable, Equatable {
     case removeHost(String)
     case listHosts
     case json
+    /// Run the host loops headless with the popover held open or closed,
+    /// then report FleetBar's own CPU time, its children's and wake-ups.
+    case bench(popoverOpen: Bool, seconds: Int)
     case help
+
+    /// The longest `--bench` run: a day.
+    public static let benchLimit = 86_400
 
     public enum Parsed: Sendable, Equatable {
         /// No FleetBar flag: start the menu bar app.
@@ -23,6 +29,9 @@ public enum CLICommand: Sendable, Equatable {
       FleetBar --remove-host NAME       stop monitoring NAME
       FleetBar --list-hosts             print NAME<TAB>local or NAME<TAB>ssh:ALIAS
       FleetBar --json                   sample every host twice and print a JSON array
+      FleetBar --bench open|closed SECONDS
+                                        run the host loops headless with the popover open
+                                        or closed, then print FleetBar's CPU time and wake-ups
     Hosts are kept in ~/Library/Application Support/FleetBar/hosts.json.
     """
 
@@ -55,6 +64,15 @@ public enum CLICommand: Sendable, Equatable {
             command = .listHosts
         case "--json" where inlineValue == nil:
             command = .json
+        case "--bench":
+            let states = ["open": true, "closed": false]
+            guard let state = value(), let popoverOpen = states[state] else {
+                return .invalid("--bench needs open or closed, then SECONDS")
+            }
+            guard let text = rest.popFirst(), let seconds = Int(text), (1 ... benchLimit).contains(seconds) else {
+                return .invalid("--bench needs SECONDS from 1 to \(benchLimit)")
+            }
+            command = .bench(popoverOpen: popoverOpen, seconds: seconds)
         case "--help" where inlineValue == nil, "-h":
             command = .help
         default:

@@ -13,6 +13,16 @@ public enum ProcessRunner {
     static let logger = Logger(subsystem: "local.fleetbar.FleetBar", category: "process")
     /// How long a process that was asked to quit gets before SIGKILL.
     static let killGrace: TimeInterval = 2
+    private static let launches = OSAllocatedUnfairLock(initialState: 0)
+
+    /// Processes started so far by this process, for `--bench`.
+    public static var launchCount: Int {
+        launches.withLock { $0 }
+    }
+
+    static func countLaunch() {
+        launches.withLock { $0 += 1 }
+    }
 
     /// Standard output of `executable` run with `arguments`, or "" when it
     /// could not start, timed out or the task was cancelled. Standard input
@@ -104,6 +114,7 @@ private final class ProcessCall: Sendable {
         }
         do {
             try process.run()
+            ProcessRunner.countLaunch()
         } catch {
             ProcessRunner.logger.error("Could not start \(self.process.executableURL?.path ?? "", privacy: .public): \(error.localizedDescription, privacy: .public)")
             pipe.fileHandleForReading.readabilityHandler = nil

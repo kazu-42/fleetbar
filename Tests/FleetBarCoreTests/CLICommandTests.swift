@@ -21,9 +21,18 @@ import Testing
         #expect(CLICommand.parse(["--add-host=Build VM=build-vm"]) == .command(.addHost(added)))
     }
 
+    @Test func benchTakesThePopoverStateAndSeconds() {
+        #expect(CLICommand.parse(["--bench", "open", "90"]) == .command(.bench(popoverOpen: true, seconds: 90)))
+        #expect(CLICommand.parse(["--bench", "closed", "1"]) == .command(.bench(popoverOpen: false, seconds: 1)))
+        #expect(CLICommand.parse(["--bench=closed", "86400"]) == .command(.bench(popoverOpen: false, seconds: 86_400)))
+    }
+
     @Test(arguments: [
         ["--bogus"], ["--json", "extra"], ["--json=1"], ["--add-host"], ["--add-host", "no-equals"],
         ["--add-host", "x=-oProxyCommand=evil"], ["--remove-host"], ["--list-hosts", "--json"],
+        ["--bench"], ["--bench", "open"], ["--bench", "half", "90"], ["--bench", "90", "open"],
+        ["--bench", "open", "0"], ["--bench", "open", "-5"], ["--bench", "open", "1.5"],
+        ["--bench", "open", "86401"], ["--bench", "open", "90", "extra"],
     ])
     func mistakesAreReportedNotIgnored(arguments: [String]) {
         guard case .invalid = CLICommand.parse(arguments) else {

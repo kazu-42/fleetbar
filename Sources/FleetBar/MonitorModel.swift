@@ -35,6 +35,8 @@ final class MonitorModel {
     @ObservationIgnored private var workers: [HostWorker] = []
     @ObservationIgnored private var popoverOpen = false
     @ObservationIgnored private var pauseReasons: Set<PauseReason> = []
+    /// Set at the end of `--bench`; the app never stops sampling.
+    @ObservationIgnored private var stopped = false
     @ObservationIgnored private let store: HostStore
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let controlDirectory: URL?
@@ -155,7 +157,7 @@ final class MonitorModel {
     /// Starts a round now unless paused or one is already running; the
     /// running round's result schedules the next one with the new context.
     private func kick(_ worker: HostWorker) {
-        guard pauseReasons.isEmpty, !worker.inFlight else { return }
+        guard !stopped, pauseReasons.isEmpty, !worker.inFlight else { return }
         worker.trigger()
     }
 
@@ -163,7 +165,7 @@ final class MonitorModel {
     /// so a changed interval neither restarts nor skips the wait.
     private func scheduleNext(_ worker: HostWorker) {
         worker.cancelTimer()
-        guard !worker.inFlight else { return }
+        guard !stopped, !worker.inFlight else { return }
         guard let outcome = worker.lastOutcome, let lastFinished = worker.lastFinished else {
             kick(worker)
             return
@@ -341,6 +343,42 @@ final class MonitorModel {
         }
         let card = worker.card
         if cards[index] != card { cards[index] = card }
+    }
+
+    // MARK: - Headless (--bench)
+
+    /// Starts every host with the popover held open or closed and without
+    /// the system and hosts.json observers, so nothing changes the pace.
+    func startHeadless(popoverOpen open: Bool) {
+        if open {
+            setPopoverOpen(true)
+        } else {
+            reloadHosts()
+        }
+    }
+
+    /// Every host has finished a round past its first baseline.
+    var everyHostSampled: Bool {
+        workers.allSatisfy { $0.lastOutcome == .status || $0.lastOutcome == .empty }
+    }
+
+    var roundCounts: [(host: HostEntry, counts: HostWorker.RoundCounts)] {
+        workers.map { ($0.host, $0.counts) }
+    }
+
+    func resetRoundCounts() {
+        workers.forEach { $0.resetCounts() }
+    }
+
+    /// Schedules no further rounds and waits, at most `limit`, for the
+    /// running ones to finish, so their children are reaped and counted.
+    func stopSampling(limit: Duration = .seconds(15)) async {
+        stopped = true
+        workers.forEach { $0.cancelTimer() }
+        let deadline = ContinuousClock.now + limit
+        while workers.contains(where: \.inFlight), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
     }
 
     // MARK: - Launch at login

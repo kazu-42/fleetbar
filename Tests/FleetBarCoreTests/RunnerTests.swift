@@ -22,6 +22,14 @@ import Testing
         #expect(await ProcessRunner.run("/no/such/program", arguments: [], timeout: 5) == "")
     }
 
+    @Test func everyStartedProcessIsCounted() async {
+        // Other tests start processes too, so the count can only grow by
+        // at least one.
+        let before = ProcessRunner.launchCount
+        #expect(await ProcessRunner.run("/usr/bin/true", arguments: [], timeout: 5) == "")
+        #expect(ProcessRunner.launchCount >= before + 1)
+    }
+
     @Test func aTimeoutReturnsNothingPromptly() async {
         let clock = ContinuousClock()
         let start = clock.now
