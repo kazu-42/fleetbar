@@ -4,9 +4,10 @@ FleetBar uses the following third-party software.
 
 ## MachineStatus (Rayon)
 
-FleetBar reads its CPU, load, memory, disk, network and process figures with
-the `MachineStatus` Swift package from Rayon. It is used as a package
-dependency, unmodified, from the git submodule `Vendor/Rayon`.
+FleetBar reads the CPU, load, memory, disk, network and process figures of
+the servers it monitors over SSH with the `MachineStatus` Swift package from
+Rayon. It is used as a package dependency, unmodified, from the git
+submodule `Vendor/Rayon`.
 
 - Project: Rayon, https://github.com/mizorewww/Rayon
 - Package: `Foundation/MachineStatus`
