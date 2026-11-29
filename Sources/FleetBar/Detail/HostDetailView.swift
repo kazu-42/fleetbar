@@ -48,6 +48,11 @@ struct DetailWindowContent: View {
         }
         .frame(minWidth: 760, idealWidth: 960, minHeight: 560, idealHeight: 760)
         .navigationTitle(hostName)
+        .onChange(of: model.requestedModules[hostName], initial: true) {
+            if let requested = model.takeRequestedModule(host: hostName) {
+                module = requested
+            }
+        }
         .background {
             DetailWindowObserver { visible, window in
                 model.setDetailVisible(visible, host: hostName, window: window)

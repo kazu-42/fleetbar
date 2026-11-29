@@ -22,6 +22,9 @@ final class MonitorModel {
     private(set) var cards: [HostCard] = []
     /// What each detail window on screen shows, by host name.
     private(set) var details: [String: HostDetail] = [:]
+    /// The module a host's detail window turns to when it opens or comes
+    /// forward, asked for by a section button in the popover.
+    private(set) var requestedModules: [String: StatsModule] = [:]
     /// hosts.json could not be read or written.
     private(set) var hostsError: String?
     private(set) var openInterval: Int
@@ -359,6 +362,17 @@ final class MonitorModel {
     private func updateIcon() {
         let next = MenuBarIcon.state(for: workers.map(\.iconInput), configurationError: hostsError != nil)
         if next != icon { icon = next }
+    }
+
+    /// Asks the host's detail window to show `module`; the window takes
+    /// the request when it opens or is already open.
+    func requestModule(_ module: StatsModule, host name: String) {
+        requestedModules[name] = module
+    }
+
+    /// The module asked for since the window last looked, once.
+    func takeRequestedModule(host name: String) -> StatsModule? {
+        requestedModules.removeValue(forKey: name)
     }
 
     private func publishCards() {

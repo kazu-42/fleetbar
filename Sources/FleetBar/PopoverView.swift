@@ -2,12 +2,18 @@ import AppKit
 import FleetBarCore
 import SwiftUI
 
+/// The popover, as Stats' "Combined modules" popup: its header, then one
+/// column per host side by side, and the settings behind the header's
+/// gear.
 struct PopoverView: View {
     let model: MonitorModel
     @Environment(\.openWindow) private var openWindow
+    /// A per-user convenience; the settings are a click away either way.
+    @AppStorage("showSettings") private var showSettings = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 0) {
+            PopoverHeader(showSettings: $showSettings)
             if let error = model.hostsError {
                 Label {
                     Text("hosts.json を読み込めません: \(error)")
@@ -15,25 +21,33 @@ struct PopoverView: View {
                     Image(systemName: "exclamationmark.triangle.fill")
                 }
                 .font(.caption)
-                .foregroundStyle(.red)
+                .foregroundStyle(StatsPalette.down)
                 .fixedSize(horizontal: false, vertical: true)
+                .frame(width: StatsMetrics.popupWidth - 2 * StatsMetrics.margin, alignment: .leading)
+                .padding(.horizontal, StatsMetrics.margin)
+                .padding(.top, 6)
             }
             if model.cards.isEmpty {
                 Text("監視中のホストはありません")
+                    .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-            } else if model.cards.count > 1 {
-                ScrollView {
-                    cardList
-                }
-                .frame(height: 700)
+                    .frame(width: StatsMetrics.popupWidth, height: 80)
             } else {
-                cardList
+                HostColumns(
+                    cards: model.cards,
+                    open: openDetail,
+                    remove: { model.removeHost(named: $0) }
+                )
             }
-            Divider()
-            FooterView(model: model)
+            // A pending approval or a failed change shows the settings
+            // whatever the gear says.
+            if showSettings || model.launchAtLoginNeedsApproval || model.launchAtLoginMessage != nil {
+                Divider()
+                FooterView(model: model)
+                    .padding(StatsMetrics.margin)
+            }
         }
-        .padding(12)
-        .frame(width: StatsMetrics.popupWidth + 24)
+        .padding(4)
         .background {
             WindowVisibilityReader { visible in
                 model.setPopoverOpen(visible)
@@ -43,33 +57,96 @@ struct PopoverView: View {
             model.popoverContentAppeared()
         }
     }
-
-    private var cardList: some View {
-        VStack(spacing: 8) {
-            ForEach(model.cards) { card in
-                HostColumnView(card: card) { _ in
-                    openDetail(card.host.name)
-                }
-                    .contextMenu {
-                        Button("詳細ウィンドウを開く") {
-                            openDetail(card.host.name)
-                        }
-                        Button("「\(card.host.name)」を削除", role: .destructive) {
-                            model.removeHost(named: card.host.name)
-                        }
-                    }
-            }
-        }
-    }
 }
 
 extension PopoverView {
-    /// Opens (or brings forward) the host's detail window. FleetBar has no
-    /// Dock icon, so it activates itself for the window to come to the
-    /// front; the popover closes as it loses focus.
-    private func openDetail(_ hostName: String) {
+    /// Opens (or brings forward) the host's detail window, at `module` if
+    /// one is given. FleetBar has no Dock icon, so it activates itself for
+    /// the window to come to the front; the popover closes as it loses
+    /// focus.
+    private func openDetail(_ hostName: String, module: StatsModule?) {
+        if let module {
+            model.requestModule(module, host: hostName)
+        }
         openWindow(id: DetailWindow.id, value: hostName)
         NSApplication.shared.activate()
+    }
+}
+
+/// Stats' popup header: Activity Monitor on the left, the title, and the
+/// settings on the right.
+struct PopoverHeader: View {
+    @Binding var showSettings: Bool
+
+    var body: some View {
+        StatsPopupHeader(title: "FleetBar") {
+            StatsIconButton(symbol: "chart.bar.fill", help: "アクティビティモニタを開きます") {
+                Self.openActivityMonitor()
+            }
+        } trailing: {
+            StatsIconButton(
+                symbol: "gearshape.fill",
+                help: showSettings ? "設定を隠します" : "設定（更新間隔、ホストの追加、ログイン時に起動、終了）を表示します"
+            ) {
+                showSettings.toggle()
+            }
+        }
+    }
+
+    private static func openActivityMonitor() {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.ActivityMonitor") else { return }
+        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+    }
+}
+
+/// The hosts side by side, one Stats column each. Up to four fit; more
+/// scroll sideways. A screen too short for the columns scrolls them.
+struct HostColumns: View {
+    let cards: [HostCard]
+    /// Opens a host's detail window, at a module or where it was.
+    var open: (_ host: String, _ module: StatsModule?) -> Void = { _, _ in }
+    /// Removes a host from hosts.json; nil leaves the item out.
+    var remove: ((String) -> Void)?
+    /// The tallest the columns may be; the screen's height by default.
+    var maxHeight: CGFloat = HostColumns.screenLimit
+
+    static let visibleColumns = 4
+
+    var body: some View {
+        let shown = min(cards.count, Self.visibleColumns)
+        // Columns plus the hairlines between them.
+        let width = CGFloat(shown) * StatsMetrics.popupWidth + CGFloat(max(0, shown - 1))
+        ScrollView(cards.count > Self.visibleColumns ? [.horizontal, .vertical] : .vertical) {
+            HStack(alignment: .top, spacing: 0) {
+                ForEach(Array(cards.enumerated()), id: \.element.id) { index, card in
+                    if index > 0 {
+                        Divider()
+                    }
+                    HostColumnView(card: card) { module in
+                        open(card.host.name, module)
+                    }
+                    .contextMenu {
+                        Button("詳細ウィンドウを開く") {
+                            open(card.host.name, nil)
+                        }
+                        if let remove {
+                            Button("「\(card.host.name)」を削除", role: .destructive) {
+                                remove(card.host.name)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(width: width)
+        .frame(maxHeight: maxHeight)
+    }
+
+    /// The visible screen less the menu bar's gap, the header and the
+    /// settings.
+    static var screenLimit: CGFloat {
+        max(300, (NSScreen.main?.visibleFrame.height ?? 800) - 200)
     }
 }
 

@@ -12,18 +12,18 @@ struct HostColumnView: View {
         VStack(alignment: .leading, spacing: 6) {
             header
             if let reading = card.reading {
-                CPUPortal(reading: reading, history: card.cpuHistory)
+                CPUPortal(reading: reading, history: card.cpuHistory) { open(.cpu) }
                 if !reading.topProcesses.isEmpty {
                     ProcessesPortal(processes: reading.topProcesses, isLocal: card.host.isLocal)
                 }
                 if let gpu = reading.gpus.first {
-                    GPUPortal(gpu: gpu)
+                    GPUPortal(gpu: gpu) { open(.gpu) }
                 }
-                MemoryPortal(reading: reading)
+                MemoryPortal(reading: reading) { open(.memory) }
                 if let disk = reading.disks.first {
-                    DiskPortal(disk: disk)
+                    DiskPortal(disk: disk) { open(.disk) }
                 }
-                NetworkPortal(reading: reading, history: card.networkHistory, answered: card.answered, isLocal: card.host.isLocal)
+                NetworkPortal(reading: reading, history: card.networkHistory, answered: card.answered, isLocal: card.host.isLocal) { open(.network) }
             } else {
                 Text(card.consecutiveFailures > 0 ? "接続できません" : "取得中…")
                     .font(.system(size: 12))

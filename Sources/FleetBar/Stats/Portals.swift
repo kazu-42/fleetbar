@@ -137,7 +137,7 @@ struct ProcessesPortal: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            StatsSectionTitle(isLocal ? "上位プロセス（自分）" : "上位プロセス")
+            StatsSectionTitle(isLocal ? "上位プロセス（自分のプロセス）" : "上位プロセス")
                 .help(isLocal ? Self.localNote : "")
             StatsProcessList(processes: processes, columns: [.cpu, .memory], isLocal: isLocal, limit: 3)
         }

@@ -18,14 +18,16 @@ enum Screenshots {
         let now = Date(timeIntervalSinceReferenceDate: 815_000_000)
         let mac = SampleHost.thisMac(now: now)
         let server = SampleHost.linuxServer(now: now)
+        let studio = SampleHost.macOverSSH(now: now)
 
-        let overview = HStack(alignment: .top, spacing: 0) {
-            HostColumnView(card: mac.card)
-            Divider()
-            HostColumnView(card: server.card)
+        // The popover as it opens, with the settings behind the gear.
+        let cards = [mac.card, server.card, studio.card]
+        let overview = VStack(alignment: .leading, spacing: 0) {
+            PopoverHeader(showSettings: .constant(false))
+            HostColumns(cards: cards, maxHeight: 4_000)
         }
-        .padding(8)
-        let overviewWidth = StatsMetrics.popupWidth * 2 + 17
+        .padding(4)
+        let overviewWidth = CGFloat(cards.count) * (StatsMetrics.popupWidth + 1) - 1 + 8
         var written = [write(overview, width: overviewWidth, to: directory.appending(path: "overview.png"))]
 
         let modules: [(StatsModule, SampleHost)] = [
@@ -170,6 +172,35 @@ private struct SampleHost {
         )
     }
 
+    /// A Mac over SSH: no per-core figures, the GPU from ioreg.
+    static func macOverSSH(now: Date) -> SampleHost {
+        let gib = 1_073_741_824.0
+        let processes = [
+            ("ffmpeg", 182.0, 0.6 * gib), ("Xcode", 24.0, 2.8 * gib), ("mds_stores", 9.5, 0.2 * gib),
+            ("Finder", 1.2, 0.3 * gib), ("sshd", 0.4, 0.01 * gib), ("launchd", 0.1, 0.02 * gib),
+        ]
+        return build(
+            host: HostEntry(name: "Studio Mac", ssh: "studio-mac"), now: now, seed: 23, cores: 10, memoryTotal: 32 * gib, kernel: "Darwin",
+            hostname: "studio-mac.local", release: "macOS 26.1",
+            processes: processes, users: ["you", "you", "root", "you", "root", "root"],
+            leaking: "Xcode",
+            breakdown: { used in
+                MemoryBreakdown(parts: [
+                    .init(kind: .used, bytes: used),
+                    .init(kind: .cached, bytes: 6.2 * gib),
+                    .init(kind: .free, bytes: 32 * gib - used - 6.2 * gib),
+                ])
+            },
+            gpus: [GPUReading(
+                name: "Apple M4", vendor: .apple, deviceUtilization: 9, memoryUsedBytes: 0.9 * gib, memoryLimitBytes: 4.2 * gib, coreCount: 10
+            )],
+            disks: [DiskUsage(mountPoint: "/System/Volumes/Data", sizeBytes: 494 * 1e9, usedBytes: 301 * 1e9, freeBytes: 193 * 1e9)],
+            interfaces: [("en0", true), ("en1", true), ("utun2", false)],
+            failures: [],
+            perCore: false
+        )
+    }
+
     private static func build(
         host: HostEntry,
         now: Date,
@@ -186,7 +217,8 @@ private struct SampleHost {
         gpus: [GPUReading],
         disks: [DiskUsage],
         interfaces: [(String, Bool)],
-        failures: Set<Int>
+        failures: Set<Int>,
+        perCore: Bool = true
     ) -> SampleHost {
         var wobble = Wobble(state: seed)
         var history = HostHistory()
@@ -230,7 +262,7 @@ private struct SampleHost {
                     user: cpu * 0.64, system: cpu * 0.27,
                     ioWait: kernel == "Linux" ? cpu * 0.09 : nil, nice: kernel == "Linux" ? 0 : nil
                 ),
-                coreUsage: (0 ..< cores).map { core in min(100, max(0, cpu + 25 * sin(Double(core) * 1.7 + t / 30) + wobble.next() * 10)) },
+                coreUsage: perCore ? (0 ..< cores).map { core in min(100, max(0, cpu + 25 * sin(Double(core) * 1.7 + t / 30) + wobble.next() * 10)) } : [],
                 memoryBreakdown: breakdown(used),
                 interfaces: interfaces.enumerated().map { index, entry in
                     InterfaceTraffic(device: entry.0, receive: entry.1 ? receive : receive / (index * 8 + 8), transmit: entry.1 ? transmit : transmit / 6, isPhysical: entry.1)
@@ -277,6 +309,9 @@ private struct SampleHost {
         case "node": "/usr/local/bin/node --enable-source-maps /srv/app/dist/server.js"
         case "postgres": "postgres: 16/main: checkpointer"
         case "python3": "/usr/bin/python3 -m worker --queue default"
+        case "ffmpeg": "/opt/homebrew/bin/ffmpeg -i input.mov -c:v hevc_videotoolbox output.mp4"
+        case "Xcode": "/Applications/Xcode.app/Contents/MacOS/Xcode"
+        case "mds_stores": "/System/Library/Frameworks/CoreServices.framework/Frameworks/Metadata.framework/Support/mds_stores"
         case "Music": "/System/Applications/Music.app/Contents/MacOS/Music"
         case "Preview": "/System/Applications/Preview.app/Contents/MacOS/Preview"
         case "Safari": "/Applications/Safari.app/Contents/MacOS/Safari"
