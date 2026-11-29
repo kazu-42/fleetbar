@@ -31,6 +31,10 @@ struct DetailWindowContent: View {
     @State private var module: StatsModule = .cpu
     @State private var range: HistoryRange = .fiveMinutes
 
+    /// The least the window's content takes (`--check-windows` holds the
+    /// window to it).
+    static let minimumSize = CGSize(width: 760, height: 560)
+
     var body: some View {
         // One container, never a Group: a Group hands its modifiers to each
         // of its children, so the window's observer below would belong to
@@ -54,7 +58,7 @@ struct DetailWindowContent: View {
                 )
             }
         }
-        .frame(minWidth: 760, idealWidth: 960, minHeight: 560, idealHeight: 760)
+        .frame(minWidth: Self.minimumSize.width, idealWidth: 960, minHeight: Self.minimumSize.height, idealHeight: 760)
         .navigationTitle(hostName)
         .onChange(of: model.requestedModules[hostName], initial: true) {
             if let requested = model.takeRequestedModule(host: hostName) {

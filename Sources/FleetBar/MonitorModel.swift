@@ -364,6 +364,19 @@ final class MonitorModel {
         if next != icon { icon = next }
     }
 
+    /// A detail window the app opens by itself (`--check-windows`); the
+    /// popover's view, which can open windows, takes it.
+    private(set) var pendingDetailWindow: String?
+
+    func openDetailWindow(host name: String) {
+        pendingDetailWindow = name
+    }
+
+    func takePendingDetailWindow() -> String? {
+        defer { pendingDetailWindow = nil }
+        return pendingDetailWindow
+    }
+
     /// Asks the host's detail window to show `module`; the window takes
     /// the request when it opens or is already open.
     func requestModule(_ module: StatsModule, host name: String) {

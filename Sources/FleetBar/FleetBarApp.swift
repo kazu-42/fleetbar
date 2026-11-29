@@ -10,6 +10,7 @@ struct FleetBarApp: App {
     init() {
         let model = MonitorModel()
         model.start()
+        WindowCheck.model = model
         _model = State(initialValue: model)
     }
 
@@ -40,5 +41,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // FleetBar.app sets LSUIElement; a bare binary started from a shell
         // needs the same policy to stay out of the Dock.
         NSApp.setActivationPolicy(.accessory)
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        MainActor.assumeIsolated {
+            WindowCheck.startIfRequested()
+        }
     }
 }

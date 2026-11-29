@@ -27,4 +27,11 @@ public enum PopoverLayout {
         guard natural.isFinite, natural > 0 else { return limit }
         return min(natural, limit)
     }
+
+    /// Whether a window `height` tall is collapsed: clearly shorter than
+    /// its natural height while `available` (the screen's visible height)
+    /// has room for more. `--check-windows` fails on it.
+    public static func isCollapsed(height: Double, natural: Double, available: Double, tolerance: Double = 24) -> Bool {
+        height < min(natural, available) - tolerance
+    }
 }

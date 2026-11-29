@@ -31,8 +31,8 @@ enum CLI {
                 FileHandle.standardOutput.write(try HostSummary.encode(summaries))
             case let .bench(mode, seconds):
                 return await Bench.run(mode: mode, seconds: seconds)
-            case .renderScreenshots:
-                preconditionFailure("main.swift draws the screenshots on the main thread")
+            case .renderScreenshots, .checkWindows:
+                preconditionFailure("main.swift runs these on the main thread")
             }
             return 0
         } catch {

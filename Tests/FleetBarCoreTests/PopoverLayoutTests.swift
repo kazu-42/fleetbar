@@ -18,4 +18,15 @@ import Testing
         // However short the screen, the columns keep a usable height.
         #expect(PopoverLayout.limit(visibleHeight: 200, settingsShown: true) == PopoverLayout.minimum)
     }
+
+    @Test func aWindowIsCollapsedWhenItHidesWhatTheScreenHasRoomFor() {
+        // A popover of a few rows, on a screen with room for all of it.
+        #expect(PopoverLayout.isCollapsed(height: 128, natural: 840, available: 1_130))
+        #expect(!PopoverLayout.isCollapsed(height: 840, natural: 840, available: 1_130))
+        // A few points off is layout rounding, not a collapse.
+        #expect(!PopoverLayout.isCollapsed(height: 830, natural: 840, available: 1_130))
+        // Taller than the screen: as tall as the screen is right.
+        #expect(!PopoverLayout.isCollapsed(height: 1_120, natural: 1_400, available: 1_130))
+        #expect(PopoverLayout.isCollapsed(height: 600, natural: 1_400, available: 1_130))
+    }
 }

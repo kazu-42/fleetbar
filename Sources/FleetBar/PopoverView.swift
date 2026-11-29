@@ -12,6 +12,33 @@ struct PopoverView: View {
     @AppStorage("showSettings") private var showSettings = false
 
     var body: some View {
+        PopoverContent(model: model, showSettings: $showSettings, open: openDetail)
+            .background {
+                WindowVisibilityReader { visible in
+                    model.setPopoverOpen(visible)
+                }
+            }
+            .onAppear {
+                model.popoverContentAppeared()
+            }
+            .onChange(of: model.pendingDetailWindow) {
+                if let host = model.takePendingDetailWindow() {
+                    openDetail(host, module: nil)
+                }
+            }
+    }
+}
+
+/// What the popover shows, without the observers of its window: the
+/// window check lays it out off screen to learn its natural size.
+struct PopoverContent: View {
+    let model: MonitorModel
+    @Binding var showSettings: Bool
+    var open: (_ host: String, _ module: StatsModule?) -> Void = { _, _ in }
+    /// False lays the columns out at their full height, never scrolled.
+    var scrolls = true
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             PopoverHeader(showSettings: $showSettings)
             if let error = model.hostsError {
@@ -35,9 +62,10 @@ struct PopoverView: View {
             } else {
                 HostColumns(
                     cards: model.cards,
-                    open: openDetail,
+                    open: open,
                     remove: { model.removeHost(named: $0) },
-                    maxHeight: HostColumns.screenLimit(settings: showSettings)
+                    maxHeight: HostColumns.screenLimit(settings: showSettings),
+                    scrolls: scrolls
                 )
             }
             // A pending approval or a failed change shows the settings
@@ -49,14 +77,6 @@ struct PopoverView: View {
             }
         }
         .padding(4)
-        .background {
-            WindowVisibilityReader { visible in
-                model.setPopoverOpen(visible)
-            }
-        }
-        .onAppear {
-            model.popoverContentAppeared()
-        }
     }
 }
 
@@ -117,6 +137,8 @@ struct HostColumns: View {
     var remove: ((String) -> Void)?
     /// The tallest the columns may be; the screen's height by default.
     var maxHeight: CGFloat = HostColumns.screenLimit(settings: false)
+    /// False lays the columns out at their full height, never scrolled.
+    var scrolls = true
     /// The columns' own height, as last laid out; 0 until then.
     @State private var naturalHeight: CGFloat = 0
 
@@ -126,22 +148,27 @@ struct HostColumns: View {
         let shown = min(cards.count, Self.visibleColumns)
         // Columns plus the hairlines between them.
         let width = CGFloat(shown) * StatsMetrics.popupWidth + CGFloat(max(0, shown - 1))
-        let height = PopoverLayout.scrollHeight(natural: naturalHeight, limit: maxHeight)
-        ScrollView(cards.count > Self.visibleColumns ? [.horizontal, .vertical] : .vertical) {
-            row
-                .background {
-                    GeometryReader { proxy in
-                        Color.clear.preference(key: ColumnsHeightKey.self, value: proxy.size.height)
+        if scrolls {
+            let height = PopoverLayout.scrollHeight(natural: naturalHeight, limit: maxHeight)
+            ScrollView(cards.count > Self.visibleColumns ? [.horizontal, .vertical] : .vertical) {
+                row
+                    .background {
+                        GeometryReader { proxy in
+                            Color.clear.preference(key: ColumnsHeightKey.self, value: proxy.size.height)
+                        }
                     }
-                }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .onPreferenceChange(ColumnsHeightKey.self) { height in
+                // Whole points, so rounding never leaves a sliver to scroll.
+                let measured = height.rounded(.up)
+                if measured != naturalHeight { naturalHeight = measured }
+            }
+            .frame(width: width, height: height)
+        } else {
+            row
+                .frame(width: width, alignment: .leading)
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .onPreferenceChange(ColumnsHeightKey.self) { height in
-            // Whole points, so rounding never leaves a sliver to scroll.
-            let measured = height.rounded(.up)
-            if measured != naturalHeight { naturalHeight = measured }
-        }
-        .frame(width: width, height: height)
     }
 
     private var row: some View {

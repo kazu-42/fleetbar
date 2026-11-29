@@ -28,6 +28,7 @@ import Testing
         #expect(CLICommand.parse(["--bench", "detail", "90", "--host", "This Mac"]) == .command(.bench(.detail(host: "This Mac"), seconds: 90)))
         #expect(CLICommand.parse(["--bench", "detail", "90", "--host=Build VM"]) == .command(.bench(.detail(host: "Build VM"), seconds: 90)))
         #expect(CLICommand.parse(["--render-screenshots", "/tmp/shots"]) == .command(.renderScreenshots("/tmp/shots")))
+        #expect(CLICommand.parse(["--check-windows", "/tmp/check"]) == .command(.checkWindows("/tmp/check")))
     }
 
     @Test(arguments: [
@@ -38,7 +39,7 @@ import Testing
         ["--bench", "open", "86401"], ["--bench", "open", "90", "extra"],
         ["--bench", "detail", "90"], ["--bench", "detail", "90", "--host"], ["--bench", "detail", "90", "--hots", "x"],
         ["--bench", "detail", "90", "--host="], ["--bench", "open", "90", "--host", "x"],
-        ["--render-screenshots"], ["--render-screenshots", "a", "b"],
+        ["--render-screenshots"], ["--render-screenshots", "a", "b"], ["--check-windows"],
     ])
     func mistakesAreReportedNotIgnored(arguments: [String]) {
         guard case .invalid = CLICommand.parse(arguments) else {
