@@ -17,6 +17,28 @@ public enum Format {
         return index == 0 ? "\(Int(amount.rounded())) B" : String(format: "%.1f %@", amount, units[index])
     }
 
+    /// Bytes with two or three digits, for columns: "512 KiB", "245 MiB",
+    /// "1.2 GiB", "12 GiB".
+    public static func shortBytes(_ value: Double) -> String {
+        let units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"]
+        var amount = max(0, value)
+        var index = 0
+        while amount >= 1024, index < units.count - 1 {
+            amount /= 1024
+            index += 1
+        }
+        if index == 0 || amount >= 9.95 {
+            return "\(Int(amount.rounded())) \(units[index])"
+        }
+        return String(format: "%.1f %@", amount, units[index])
+    }
+
+    /// A change in bytes with its sign: "+12 MiB", "−3.4 MiB", "±0 B".
+    public static func signedBytes(_ value: Double) -> String {
+        if value.magnitude < 0.5 { return "±0 B" }
+        return (value > 0 ? "+" : "−") + shortBytes(value.magnitude)
+    }
+
     /// "10.2 / 16.0 GiB".
     public static func gibibytes(used: Double, total: Double) -> String {
         String(format: "%.1f / %.1f GiB", max(0, used) / gibibyte, max(0, total) / gibibyte)

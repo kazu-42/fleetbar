@@ -14,6 +14,17 @@ import Testing
         #expect(Format.bytes(bytes) == text)
     }
 
+    @Test func shortBytesKeepTwoOrThreeDigits() {
+        #expect(Format.shortBytes(0) == "0 B")
+        #expect(Format.shortBytes(512 * 1_024) == "512 KiB")
+        #expect(Format.shortBytes(245 * 1_048_576) == "245 MiB")
+        #expect(Format.shortBytes(1.2 * gib) == "1.2 GiB")
+        #expect(Format.shortBytes(12.4 * gib) == "12 GiB")
+        #expect(Format.signedBytes(12 * 1_048_576) == "+12 MiB")
+        #expect(Format.signedBytes(-3.4 * 1_048_576) == "−3.4 MiB")
+        #expect(Format.signedBytes(0) == "±0 B")
+    }
+
     @Test func memoryIsShownInGiB() {
         #expect(Format.gibibytes(used: 10.2 * gib, total: 16 * gib) == "10.2 / 16.0 GiB")
         #expect(Format.gibibytes(used: 0, total: 64 * gib) == "0.0 / 64.0 GiB")

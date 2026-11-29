@@ -3,6 +3,8 @@ import SwiftUI
 
 struct HostCardView: View {
     let card: HostCard
+    /// Opens this host's detail window.
+    var openDetail: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -17,6 +19,9 @@ struct HostCardView: View {
                     .truncationMode(.middle)
                     .help(reading.hostname)
                 metrics(reading)
+                if !reading.topProcesses.isEmpty {
+                    processes(reading.topProcesses)
+                }
             } else {
                 Text(card.consecutiveFailures > 0 ? "接続できません" : "取得中…")
                     .foregroundStyle(.secondary)
@@ -28,6 +33,8 @@ struct HostCardView: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+        .contentShape(RoundedRectangle(cornerRadius: 8))
+        .onTapGesture(perform: openDetail)
     }
 
     private var header: some View {
@@ -45,6 +52,12 @@ struct HostCardView: View {
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
             }
+            Button(action: openDetail) {
+                Label("詳細", systemImage: "chevron.right.circle")
+            }
+            .buttonStyle(.borderless)
+            .controlSize(.small)
+            .help("「\(card.host.name)」の詳細ウィンドウを開きます（カードのクリックでも開きます）")
         }
     }
 
@@ -68,15 +81,21 @@ struct HostCardView: View {
 
     private func metrics(_ reading: HostReading) -> some View {
         Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 8, verticalSpacing: 5) {
-            GridRow {
+            GridRow(alignment: .center) {
                 label("CPU")
                 HStack(spacing: 6) {
                     UsageBar(fraction: reading.cpuPercent / 100)
                     Text(Format.percent(reading.cpuPercent))
                         .monospacedDigit()
                         .frame(width: 40, alignment: .trailing)
-                    Sparkline(values: card.cpuHistory, capacity: HostWorker.historyLength)
-                        .frame(width: 96, height: 16)
+                    ScaledSparkline(
+                        series: [.init(values: card.cpuHistory, color: .accentColor)],
+                        upperBound: 100,
+                        topLabel: "100%",
+                        capacity: HostWorker.historyLength
+                    )
+                    .frame(width: 112, height: 26)
+                    .help("直近\(HostWorker.historyLength)回のCPU使用率（0〜100%）")
                 }
             }
             GridRow {
@@ -125,35 +144,78 @@ struct HostCardView: View {
                     }
                 }
             }
-            GridRow {
+            GridRow(alignment: .center) {
                 label("ネットワーク")
-                if let receive = reading.receiveBytesPerSecond, let transmit = reading.transmitBytesPerSecond {
-                    Text("↓ \(Format.rate(receive))   ↑ \(Format.rate(transmit))")
-                        .monospacedDigit()
-                } else {
-                    Text("—").foregroundStyle(.secondary)
-                }
-            }
-            if !reading.topProcesses.isEmpty {
-                GridRow {
-                    label("プロセス")
-                    VStack(alignment: .leading, spacing: 1) {
-                        ForEach(reading.topProcesses) { process in
-                            HStack(spacing: 6) {
-                                Text(process.command)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                Spacer(minLength: 4)
-                                Text(String(format: "%.1f%%", process.cpuPercent))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
+                network(reading)
             }
         }
         .font(.callout)
+    }
+
+    private func network(_ reading: HostReading) -> some View {
+        let scale = ChartScale.rate(maximum: card.networkHistory.map { max($0.receive, $0.transmit) }.max() ?? 0)
+        return HStack(spacing: 6) {
+            if let receive = reading.receiveBytesPerSecond, let transmit = reading.transmitBytesPerSecond {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("↓ \(Format.rate(receive))")
+                        .foregroundStyle(Self.receiveColor)
+                    Text("↑ \(Format.rate(transmit))")
+                        .foregroundStyle(Self.transmitColor)
+                }
+                .monospacedDigit()
+                .frame(width: 96, alignment: .leading)
+            } else {
+                Text("—").foregroundStyle(.secondary)
+                    .frame(width: 96, alignment: .leading)
+            }
+            ScaledSparkline(
+                series: [
+                    .init(values: card.networkHistory.map(\.receive), color: Self.receiveColor),
+                    .init(values: card.networkHistory.map(\.transmit), color: Self.transmitColor),
+                ],
+                upperBound: scale.upperBound,
+                topLabel: scale.upperLabel,
+                capacity: HostWorker.historyLength
+            )
+            .frame(width: 112, height: 26)
+            .help("直近\(HostWorker.historyLength)回の受信（青）と送信（橙）。上端は \(scale.upperLabel)")
+        }
+    }
+
+    private func processes(_ processes: [ProcessUsage]) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Text(card.host.isLocal ? "CPU 上位（自分のプロセス）" : "CPU 上位")
+                    .help(card.host.isLocal
+                        ? "This Mac のここでの一覧は、このユーザーのプロセスだけです（macOS はほかのユーザーのプロセスを見せません）。WindowServer などを含む全プロセスは詳細ウィンドウにあります。"
+                        : "CPU 使用率の高いプロセス")
+                Spacer(minLength: 4)
+                Text("CPU")
+                    .frame(width: 52, alignment: .trailing)
+                    .help("1コアを使い切ると100%。複数のコアを使うプロセスは100%を超えます。")
+                Text("メモリ")
+                    .frame(width: 64, alignment: .trailing)
+                    .help("常駐メモリ（RSS）")
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            ForEach(processes) { process in
+                HStack(spacing: 6) {
+                    Text(process.command)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(process.commandLine ?? process.command)
+                    Spacer(minLength: 4)
+                    Text(String(format: "%.1f%%", process.cpuPercent))
+                        .frame(width: 52, alignment: .trailing)
+                    Text(process.residentBytes.map(Format.shortBytes) ?? "—")
+                        .frame(width: 64, alignment: .trailing)
+                }
+                .font(.callout)
+                .monospacedDigit()
+            }
+        }
+        .padding(.top, 2)
     }
 
     private func label(_ text: String) -> some View {
@@ -162,11 +224,14 @@ struct HostCardView: View {
             .gridColumnAlignment(.leading)
     }
 
+    static let receiveColor = Color.blue
+    static let transmitColor = Color.orange
+
     static func shortHostname(_ hostname: String) -> String {
         hostname.split(separator: ".", maxSplits: 1).first.map(String.init) ?? hostname
     }
 
-    private static let timeFormat = Date.FormatStyle()
+    static let timeFormat = Date.FormatStyle()
         .hour(.twoDigits(amPM: .omitted))
         .minute(.twoDigits)
         .second(.twoDigits)
@@ -196,35 +261,72 @@ struct UsageBar: View {
     }
 }
 
-/// CPU history as a line, 0-100%, newest at the right edge. Slots are
-/// fixed, so the line grows from the right as rounds come in.
-struct Sparkline: View {
-    var values: [Double]
+/// A small history chart on a fixed scale from 0 to `upperBound`, with a
+/// faint guide and the bound's label at the top and 0 at the bottom, so
+/// its range is never a guess. Slots are fixed: the lines grow from the
+/// right as rounds come in.
+struct ScaledSparkline: View {
+    struct Series {
+        var values: [Double]
+        var color: Color
+    }
+
+    var series: [Series]
+    var upperBound: Double
+    var topLabel: String
     var capacity: Int
 
     var body: some View {
-        SparklineShape(values: values, capacity: capacity)
-            .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
-            .background(alignment: .bottom) {
+        HStack(alignment: .top, spacing: 3) {
+            VStack(alignment: .trailing, spacing: 0) {
+                Text(topLabel)
+                Spacer(minLength: 0)
+                Text("0")
+            }
+            .font(.system(size: 8))
+            .foregroundStyle(.tertiary)
+            .monospacedDigit()
+            .fixedSize(horizontal: true, vertical: false)
+            ZStack {
+                // The upper bound.
+                SparklineGuide()
+                    .stroke(.tertiary, style: StrokeStyle(lineWidth: 0.5, dash: [2, 2]))
                 Rectangle()
                     .fill(.quaternary)
                     .frame(height: 1)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                ForEach(series.indices, id: \.self) { index in
+                    SparklineShape(values: series[index].values, capacity: capacity, upperBound: upperBound)
+                        .stroke(series[index].color, style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
+                }
             }
+            .padding(.vertical, 4)
+        }
+    }
+}
+
+private struct SparklineGuide: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        return path
     }
 }
 
 struct SparklineShape: Shape {
     var values: [Double]
     var capacity: Int
+    var upperBound: Double
 
     func path(in rect: CGRect) -> Path {
         var path = Path()
-        guard values.count > 1, capacity > 1 else { return path }
+        guard values.count > 1, capacity > 1, upperBound > 0 else { return path }
         let step = rect.width / CGFloat(capacity - 1)
         let shown = values.suffix(capacity)
         for (offset, value) in shown.enumerated() {
             let x = rect.maxX - CGFloat(shown.count - 1 - offset) * step
-            let y = rect.maxY - CGFloat(min(100, max(0, value)) / 100) * rect.height
+            let y = rect.maxY - CGFloat(min(upperBound, max(0, value)) / upperBound) * rect.height
             if offset == 0 {
                 path.move(to: CGPoint(x: x, y: y))
             } else {
