@@ -91,6 +91,7 @@ enum WindowCheck {
         var failed = check(popover, name: "popover", height: popover.frame.height, needs: popoverNeeds)
         failed = checkAlignment() || failed
         await capture(popover, name: "popover", in: directory)
+        watchdog.arm("the popover's settings", seconds: stepLimit + agentWait)
         await captureSettings(popover, model: model, in: directory)
         if popoverOnly {
             watchdog.disarm()
@@ -115,6 +116,12 @@ enum WindowCheck {
             log("detail window of \(host) (\(kind)) opened: frame \(describe(window.frame)), restorable \(window.isRestorable)")
             windows.append((host, kind, window))
         }
+        // Another app brought forward meanwhile (the person goes on working)
+        // would cover the windows, and a covered window gets no detail
+        // rounds; they float above other apps' windows while the check runs.
+        for (_, _, window) in windows {
+            window.level = .floating
+        }
         for (host, _, window) in windows {
             // A detail window may have any size the person gave it, down to
             // the least its content takes; less than that is collapsed.
@@ -123,6 +130,17 @@ enum WindowCheck {
 
         // Every pane, in every window that has it, at the same time.
         for module in StatsModule.allCases {
+            // A window is hidden for a moment now and then (the appearance
+            // switch of a capture, another app coming forward) and holds no
+            // detail meanwhile; which panes it has is read once it is back.
+            let back = ContinuousClock.now + .seconds(5)
+            while windows.contains(where: { model.details[$0.host] == nil }), ContinuousClock.now < back {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            for entry in windows where model.details[entry.host] == nil {
+                log("pane \(entry.host) / \(module.rawValue): FAIL: the window is covered (frontmost: \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"))")
+                failed = true
+            }
             let showing = windows.filter { entry in
                 model.details[entry.host].map { DetailModules.shown(for: $0).contains(module) } ?? (module != .battery && module != .sensors)
             }
@@ -142,6 +160,7 @@ enum WindowCheck {
         watchdog.disarm()
         for (host, _, window) in windows {
             log("detail window of \(host): restorable \(window.isRestorable) after its panes")
+            window.level = .normal
             window.close()
         }
         log(failed ? "FAIL: a window or pane did not pass" : "OK: every window and pane passed")
@@ -313,7 +332,13 @@ enum WindowCheck {
         if let scroll = paneScrollView(in: window), let document = scroll.documentView {
             size = String(format: "content %.0f tall in %.0f visible (%d page%@)", document.frame.height, scroll.contentView.bounds.height, pageOffsets(scroll).count, pageOffsets(scroll).count == 1 ? "" : "s")
         }
-        let failures = [turned ? nil : "did not turn to it", hasData ? nil : "shows no data"].compactMap(\.self)
+        // A window another app covers is hidden by design (no detail rounds
+        // for it), so it shows "loading": say so rather than blame the pane.
+        let covered = !window.occlusionState.contains(.visible)
+        let failures = [
+            turned ? nil : "did not turn to it",
+            hasData ? nil : (covered ? "shows no data: the window was covered (frontmost: \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"))" : "shows no data"),
+        ].compactMap(\.self)
         log("pane \(host) / \(module.rawValue): window \(describe(window.frame)), \(size), \(rounds) rounds while shown — \(failures.isEmpty ? "PASS" : "FAIL: " + failures.joined(separator: ", "))")
         return !failures.isEmpty
     }
@@ -366,19 +391,28 @@ enum WindowCheck {
     /// changes, not the window's: SwiftUI keeps a detail window's own
     /// appearance to itself, so setting it there left the frame dark and
     /// the content light.
+    /// The longest the check waits for the servers' agents to be checked
+    /// (or installed) before it shows them.
+    private static let agentWait: TimeInterval = 15
+
     /// The popover with its settings shown, the servers' agents among
-    /// them; the person's choice to show them or not is put back after.
+    /// them, once each agent is checked; the person's choice to show the
+    /// settings or not is put back after.
     private static func captureSettings(_ popover: NSWindow, model: MonitorModel, in directory: URL) async {
+        let deadline = ContinuousClock.now + .seconds(agentWait)
+        while model.cards.contains(where: { $0.agentStatus == .checking || $0.agentStatus == .installing }), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(250))
+        }
         let key = "showSettings"
         let shown = UserDefaults.standard.bool(forKey: key)
         if !shown { UserDefaults.standard.set(true, forKey: key) }
-        try? await Task.sleep(for: settle)
+        try? await Task.sleep(for: .seconds(1.5))
         for card in model.cards where !card.host.isLocal {
             log("agent of \(card.host.name): \(card.agentStatus.map(AgentPath.settingsLine) ?? "—")")
         }
         await capture(popover, name: "popover-settings", in: directory)
         if !shown { UserDefaults.standard.set(false, forKey: key) }
-        try? await Task.sleep(for: settle)
+        try? await Task.sleep(for: .seconds(1))
     }
 
     private static func capture(_ window: NSWindow, name: String, in directory: URL) async {
