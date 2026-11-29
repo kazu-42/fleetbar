@@ -25,7 +25,9 @@ struct FleetBarApp: App {
         .menuBarExtraStyle(.window)
 
         // One resizable window per host, opened from its card; opening it
-        // again brings the existing one forward.
+        // again brings the existing one forward. None is brought back at
+        // launch (its observer marks it not restorable): FleetBar starts
+        // with its menu bar item only.
         WindowGroup("ホストの詳細", id: DetailWindow.id, for: String.self) { $hostName in
             DetailWindowRoot(model: model, hostName: hostName)
         }

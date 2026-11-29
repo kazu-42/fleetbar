@@ -332,6 +332,11 @@ struct DetailWindowObserver: NSViewRepresentable {
                 return
             }
             windowNumber = window.windowNumber
+            // FleetBar starts with its menu bar item only; a detail window
+            // left open when it quit or crashed is not reopened at launch.
+            // (SwiftUI's restorationBehavior needs macOS 15, and a scene
+            // cannot depend on the version.)
+            window.isRestorable = false
             let names = [
                 NSWindow.didChangeOcclusionStateNotification,
                 NSWindow.didMiniaturizeNotification,
