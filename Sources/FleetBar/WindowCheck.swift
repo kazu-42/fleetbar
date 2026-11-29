@@ -25,6 +25,9 @@ import SwiftUI
 enum WindowCheck {
     /// Set by main.swift before the app starts; nil for a normal launch.
     static var directory: URL?
+    /// Where the popover's sections sit, recorded while a check runs; nil
+    /// for a normal launch, so nothing measures them then.
+    private(set) static var sectionTops: SectionTops?
     /// The app's model, set as the app starts.
     static weak var model: MonitorModel?
     /// SwiftUI's action that opens windows, from the popover's view, which
@@ -43,6 +46,7 @@ enum WindowCheck {
 
     static func startIfRequested() {
         guard let directory else { return }
+        sectionTops = SectionTops()
         Task { @MainActor in
             exit(await run(directory: directory))
         }

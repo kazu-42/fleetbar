@@ -12,7 +12,7 @@ struct PopoverView: View {
     @AppStorage("showSettings") private var showSettings = false
 
     var body: some View {
-        PopoverContent(model: model, showSettings: $showSettings, open: openDetail)
+        PopoverContent(model: model, showSettings: $showSettings, open: openDetail, sectionTops: WindowCheck.sectionTops)
             .background {
                 WindowVisibilityReader { visible in
                     model.setPopoverOpen(visible)
@@ -33,6 +33,8 @@ struct PopoverContent: View {
     var open: (_ host: String, _ module: StatsModule?) -> Void = { _, _ in }
     /// False lays the columns out at their full height, never scrolled.
     var scrolls = true
+    /// Where each section's title sits, for `--check-windows`.
+    var sectionTops: SectionTops?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -61,7 +63,8 @@ struct PopoverContent: View {
                     open: open,
                     remove: { model.removeHost(named: $0) },
                     maxHeight: HostColumns.screenLimit(settings: showSettings),
-                    scrolls: scrolls
+                    scrolls: scrolls,
+                    sectionTops: sectionTops
                 )
             }
             // A pending approval or a failed change shows the settings
@@ -116,8 +119,9 @@ struct PopoverHeader: View {
     }
 }
 
-/// The hosts side by side, one Stats column each. Up to four fit; more
-/// scroll sideways. A screen too short for the columns scrolls them.
+/// The hosts side by side, one Stats column each (`HostGrid`). Up to four
+/// fit; more scroll sideways. A screen too short for the columns scrolls
+/// them.
 ///
 /// The popover's window takes the size its content asks for, and a scroll
 /// view asks for no particular height, so the columns measure themselves
@@ -135,6 +139,8 @@ struct HostColumns: View {
     var maxHeight: CGFloat = HostColumns.screenLimit(settings: false)
     /// False lays the columns out at their full height, never scrolled.
     var scrolls = true
+    /// Where each section's title sits, for `--check-windows` and tests.
+    var sectionTops: SectionTops?
     /// The columns' own height, as last laid out; 0 until then.
     @State private var naturalHeight: CGFloat = 0
 
@@ -168,26 +174,7 @@ struct HostColumns: View {
     }
 
     private var row: some View {
-        HStack(alignment: .top, spacing: 0) {
-            ForEach(Array(cards.enumerated()), id: \.element.id) { index, card in
-                if index > 0 {
-                    Divider()
-                }
-                HostColumnView(card: card) { module in
-                    open(card.host.name, module)
-                }
-                .contextMenu {
-                    Button("詳細ウィンドウを開く") {
-                        open(card.host.name, nil)
-                    }
-                    if let remove {
-                        Button("「\(card.host.name)」を削除", role: .destructive) {
-                            remove(card.host.name)
-                        }
-                    }
-                }
-            }
-        }
+        HostGrid(cards: cards, open: open, remove: remove, sectionTops: sectionTops)
     }
 
     /// The visible screen less the popover's header, its margins and, when

@@ -88,6 +88,20 @@ enum Figures {
         return rows
     }
 
+    /// The popover's CPU rows: the same four for every host, so they line
+    /// up across the columns ("—" where a host has no value). The use of
+    /// each kind of core goes under the core columns instead
+    /// (`cpuKinds`), as only this Mac has it.
+    static func cpuPopover(_ reading: HostReading) -> [Figure] {
+        let breakdown = reading.cpuBreakdown
+        return [
+            Figure(color: StatsPalette.system, label: "システム", value: breakdown.map { StatsFormat.percent($0.system) } ?? "—", help: "カーネルが使った割合"),
+            Figure(color: StatsPalette.user, label: "ユーザー", value: breakdown.map { StatsFormat.percent($0.user) } ?? "—", help: "アプリやコマンドが使った割合"),
+            Figure(color: StatsPalette.idle.opacity(0.5), label: "アイドル", value: StatsFormat.percent(max(0, 100 - reading.cpuPercent))),
+            Figure(label: "平均負荷", value: Format.load(reading.load1), help: "1分の平均負荷"),
+        ]
+    }
+
     /// The logical cores, and how many of each kind the chip has.
     static func cpuCores(_ reading: HostReading) -> [Figure] {
         var rows = reading.cores.map { [Figure(label: "論理コア", value: "\($0)")] } ?? []
@@ -153,6 +167,14 @@ enum Figures {
         if let pressure = reading.memoryBreakdown?.pressure {
             rows.append(Figure(label: "プレッシャー", value: pressure.label, help: "macOS のメモリプレッシャー"))
         }
+        return rows
+    }
+
+    /// The popover's memory rows: the same four for every host; the
+    /// pressure is macOS's and "—" elsewhere.
+    static func memoryPopover(_ reading: HostReading) -> [Figure] {
+        var rows = Array(memorySummary(reading).prefix(3))
+        rows.append(Figure(label: "プレッシャー", value: reading.memoryBreakdown?.pressure?.label ?? "—", help: "macOS のメモリプレッシャー（ほかのホストにはありません）"))
         return rows
     }
 
@@ -239,6 +261,20 @@ enum Figures {
             rows.append(Figure(color: StatsPalette.compressed, label: "メモリ", value: value, help: gpu.vendor == .apple ? "統合メモリのうち GPU が使っている量" : "GPU のメモリ"))
         }
         return rows
+    }
+
+    /// The popover's GPU rows: cores, use and memory for every GPU, "—"
+    /// where the GPU does not say.
+    static func gpuPopover(_ gpu: GPUReading) -> [Figure] {
+        [
+            Figure(label: "コア", value: gpu.coreCount.map { "\($0)" } ?? "—"),
+            Figure(color: StatsPalette.chart, label: "使用率", value: StatsFormat.percent(gpu.deviceUtilization), help: "GPU 全体の使用率（Device Utilization）"),
+            Figure(
+                color: StatsPalette.compressed, label: "メモリ",
+                value: gpu.memoryUsedBytes.map { used in gpu.memoryLimitBytes.map { "\(Format.shortBytes(used)) / \(Format.shortBytes($0))" } ?? Format.shortBytes(used) } ?? "—",
+                help: gpu.vendor == .apple ? "統合メモリのうち GPU が使っている量" : "GPU のメモリ"
+            ),
+        ]
     }
 
     // MARK: Network
