@@ -5,7 +5,7 @@ import os
 /// and popover rounds start no process at all. CPU and network are rates
 /// against the previous round's counters, so the first round is a
 /// baseline. Processes are read only in rounds that ask for them: this
-/// user's own from libproc for the popover, and every user's from
+/// user's own from libproc for the popover's card, and every user's from
 /// setuid-root `/bin/ps`, at most every `listingInterval`, while This
 /// Mac's detail window is on screen.
 public final class LocalHostSampler: HostSampler {

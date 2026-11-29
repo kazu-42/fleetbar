@@ -4,16 +4,16 @@ import os
 
 /// What a host's loop is asked for in one round.
 public struct RoundRequest: Sendable, Equatable {
-    /// List the busiest processes. Only the open popover, an open detail
-    /// window, `--json` and `--bench open` show them, so closed rounds
-    /// leave them out.
+    /// List the busiest processes for the card. Only the open popover,
+    /// `--json` and `--bench open` show them, so other rounds leave them
+    /// out.
     public var processes: Bool
     /// The host's detail window is on screen: run the extra probes (every
     /// process with its command line, the GPU).
     public var detail: Bool
 
     public init(processes: Bool, detail: Bool = false) {
-        self.processes = processes || detail
+        self.processes = processes
         self.detail = detail
     }
 }

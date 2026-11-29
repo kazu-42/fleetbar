@@ -297,6 +297,21 @@ let ioregListing = """
         #expect(mac.gpuReads == 3)
     }
 
+    @Test func aDetailRoundWithoutThePopoverSkipsTheOwnList() async throws {
+        let mac = CountingMac()
+        let sampler = LocalHostSampler(source: mac)
+        _ = await sampler.sample(RoundRequest(processes: false, detail: true))
+        mac.clock += 6
+        guard case let .reading(reading) = await sampler.sample(RoundRequest(processes: false, detail: true)) else {
+            Issue.record("expected a reading")
+            return
+        }
+        // ps feeds the table; the card's own list is not read.
+        #expect(reading.topProcesses.isEmpty)
+        #expect(reading.processTable?.allUsers == true)
+        #expect(mac.listings == 2)
+    }
+
     @Test func popoverRoundsNeitherListNorReadTheGPU() async throws {
         let mac = CountingMac()
         let sampler = LocalHostSampler(source: mac)

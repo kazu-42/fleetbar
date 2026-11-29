@@ -183,11 +183,11 @@ final class MonitorModel {
 
     /// Starts a round now unless paused or one is already running; the
     /// running round's result schedules the next one with the new context.
-    /// Only rounds someone looks at list processes, and only a visible
-    /// detail window runs the detail probes.
+    /// Only the open popover lists the card's processes, and only a
+    /// visible detail window runs the detail probes.
     private func kick(_ worker: HostWorker) {
         guard !stopped, pauseReasons.isEmpty, !worker.inFlight else { return }
-        worker.trigger(RoundRequest(processes: popoverOpen || worker.detailVisible, detail: worker.detailVisible))
+        worker.trigger(RoundRequest(processes: popoverOpen, detail: worker.detailVisible))
     }
 
     /// Arms the worker's next round, counted from the end of its last one,
