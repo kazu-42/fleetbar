@@ -39,8 +39,12 @@ enum StatsPalette {
     /// The boxes of the detail window's sections.
     static let paneBox = Color(nsColor: .quaternaryLabelColor).opacity(0.08)
     static let paneBorder = Color(nsColor: .separatorColor).opacity(0.6)
-    static let columnTrack = Color(nsColor: .underPageBackgroundColor).opacity(0.25)
-    static let gridEmpty = Color(nsColor: .underPageBackgroundColor).opacity(0.4)
+    /// The empty part of a core's column, and a round not yet in the
+    /// connectivity grid: a veil of the text colour, grey on light and on
+    /// dark backgrounds alike (the under-page colour they had vanished on
+    /// dark boxes).
+    static let columnTrack = Color.primary.opacity(0.1)
+    static let gridEmpty = Color.primary.opacity(0.17)
     static let up = Color(nsColor: .systemGreen)
     static let down = Color(nsColor: .systemRed)
     static let icon = Color(nsColor: .lightGray)
