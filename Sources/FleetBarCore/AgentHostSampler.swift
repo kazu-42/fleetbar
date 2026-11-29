@@ -118,6 +118,15 @@ public enum AgentInstaller {
     static let checksumScript = #"f="$HOME/.local/bin/.fleetbar-agent.partial"; if command -v sha256sum >/dev/null 2>&1; then sha256sum "$f"; else shasum -a 256 "$f"; fi"#
     static let activateScript = #"cd "$HOME/.local/bin" && chmod 755 .fleetbar-agent.partial && mv -f .fleetbar-agent.partial fleetbar-agent"#
     static let cleanupScript = #"rm -f "$HOME/.local/bin/.fleetbar-agent.partial""#
+    /// The installed agent's SHA-256: an agent that reports this build's
+    /// version may still be another build of it.
+    static let installedChecksumScript = #"f="$HOME/.local/bin/fleetbar-agent"; if command -v sha256sum >/dev/null 2>&1; then sha256sum "$f"; else shasum -a 256 "$f"; fi"#
+
+    /// The first word of sha256sum's or shasum's line.
+    static func digest(_ result: ProcessResult) -> String? {
+        guard result.status == 0 else { return nil }
+        return result.output.split(whereSeparator: \.isWhitespace).first.map { $0.lowercased() }
+    }
 
     public static func install(on remote: any AgentRemote, from bundle: AgentBundle) async -> Outcome {
         let uname = await remote.run(unameScript, input: nil)
@@ -137,8 +146,7 @@ public enum AgentInstaller {
             return .failed("転送できません" + detail(upload))
         }
         let checksum = await remote.run(checksumScript, input: nil)
-        let digest = checksum.output.split(whereSeparator: \.isWhitespace).first.map { $0.lowercased() }
-        guard checksum.status == 0, digest == binary.sha256 else {
+        guard digest(checksum) == binary.sha256 else {
             _ = await remote.run(cleanupScript, input: nil)
             return .failed(checksum.status == 0 ? "チェックサムが一致しません" : "チェックサムを計算できません" + detail(checksum))
         }
@@ -283,13 +291,18 @@ public final class AgentHostSampler: HostSampler {
                     return .unavailable(.failed("エージェントの応答を読めません"), retryAfter: nil)
                 }
                 if hello.isCurrent {
-                    return .connected(channel, version: hello.version)
+                    guard !installed, await isAnotherBuild(hello) else {
+                        return .connected(channel, version: hello.version)
+                    }
+                    Self.logger.notice("Agent \(hello.version, privacy: .public) is another build; installing")
+                    _ = await channel.close()
+                } else {
+                    _ = await channel.close()
+                    guard !installed else {
+                        return .unavailable(.failed("インストール後も版が \(hello.version) のままです"), retryAfter: Self.retryCap)
+                    }
+                    Self.logger.notice("Agent \(hello.version, privacy: .public) is not \(AgentProtocol.version, privacy: .public); installing")
                 }
-                _ = await channel.close()
-                guard !installed else {
-                    return .unavailable(.failed("インストール後も版が \(hello.version) のままです"), retryAfter: Self.retryCap)
-                }
-                Self.logger.notice("Agent \(hello.version, privacy: .public) is not \(AgentProtocol.version, privacy: .public); installing")
                 needsInstall = true
             case .timedOut:
                 _ = await channel.close()
@@ -314,6 +327,15 @@ public final class AgentHostSampler: HostSampler {
                 return .unavailable(.failed("インストールできません（\(reason)）"), retryAfter: nil)
             }
         }
+    }
+
+    /// Whether the agent that says this build's version is another build:
+    /// its file's SHA-256 differs from this build's copy for its platform.
+    /// Without a copy for it (a build without agents) it is used as it is.
+    private func isAnotherBuild(_ hello: AgentHello) async -> Bool {
+        guard let expected = bundle.binary(forUname: "\(hello.kernel) \(hello.arch)")?.sha256 else { return false }
+        guard let digest = AgentInstaller.digest(await remote.run(AgentInstaller.installedChecksumScript, input: nil)) else { return false }
+        return digest != expected
     }
 
     /// The shell could not find or run the agent.

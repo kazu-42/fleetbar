@@ -13,6 +13,8 @@ final class FakeHost: AgentRemote, @unchecked Sendable {
         var reachable = true
         /// The installed agent's version; nil when there is none.
         var installed: String?
+        /// The installed file's SHA-256.
+        var installedSHA: String?
         /// The uploaded file's SHA-256 while it waits under its temporary name.
         var partial: String?
         /// What sha256sum prints instead of the truth.
@@ -48,9 +50,13 @@ final class FakeHost: AgentRemote, @unchecked Sendable {
                 return ProcessResult(status: 0, output: "\(state.forgedChecksum ?? partial)  /home/deploy/.local/bin/.fleetbar-agent.partial\n")
             case AgentInstaller.activateScript:
                 guard state.partial != nil else { return ProcessResult(status: 1, output: "") }
+                state.installedSHA = state.partial
                 state.partial = nil
                 state.installed = AgentProtocol.version
                 return ProcessResult(status: 0, output: "")
+            case AgentInstaller.installedChecksumScript:
+                guard let sha = state.installedSHA else { return ProcessResult(status: 1, output: "", errorOutput: "No such file or directory\n") }
+                return ProcessResult(status: 0, output: "\(sha)  /home/deploy/.local/bin/fleetbar-agent\n")
             case AgentInstaller.cleanupScript:
                 state.partial = nil
                 return ProcessResult(status: 0, output: "")
@@ -170,6 +176,12 @@ final class FakeFallback: HostSampler {
         return AgentHostSampler(remote: host, bundle: try bundle(), fallback: fallback, enabled: enabled) { clock.withLock { $0 } }
     }
 
+    /// This build's agent, installed on the host before the test.
+    private func installCurrent() {
+        let sha = SHA256.hash(data: Data("linux agent".utf8)).map { String(format: "%02x", $0) }.joined()
+        host.state.withLock { $0.installed = AgentProtocol.version; $0.installedSHA = sha }
+    }
+
     private func advance(_ seconds: Double) {
         clock.withLock { $0 += seconds }
     }
@@ -210,11 +222,25 @@ final class FakeFallback: HostSampler {
     }
 
     @Test func aCurrentAgentIsUsedAsItIs() async throws {
-        host.state.withLock { $0.installed = AgentProtocol.version }
+        installCurrent()
         let sampler = try sampler()
         _ = await sampler.sample(RoundRequest(processes: false))
         #expect(sampler.status == .inUse(version: AgentProtocol.version))
-        #expect(host.state.withLock { $0.scripts }.isEmpty)
+        // Only its file's checksum is read.
+        #expect(host.state.withLock { $0.scripts } == [AgentInstaller.installedChecksumScript])
+    }
+
+    @Test func anotherBuildOfTheSameVersionIsReplaced() async throws {
+        host.state.withLock { $0.installed = AgentProtocol.version; $0.installedSHA = String(repeating: "a", count: 64) }
+        let sampler = try sampler()
+        _ = await sampler.sample(RoundRequest(processes: false))
+        #expect(sampler.status == .inUse(version: AgentProtocol.version))
+        let state = host.state.withLock { $0 }
+        #expect(state.scripts == [
+            AgentInstaller.installedChecksumScript,
+            AgentInstaller.unameScript, AgentInstaller.uploadScript, AgentInstaller.checksumScript, AgentInstaller.activateScript,
+        ])
+        #expect(state.streams == 2)
     }
 
     @Test func aCopyThatDoesNotMatchIsRemovedAndMachineStatusReads() async throws {
@@ -266,13 +292,15 @@ final class FakeFallback: HostSampler {
         // No second wait through MachineStatus, and the agent is not blamed.
         #expect(fallback.rounds == 0)
         #expect(sampler.status == .checking)
-        host.state.withLock { $0.reachable = true; $0.installed = AgentProtocol.version }
+        host.state.withLock { $0.reachable = true }
+        installCurrent()
         _ = await sampler.sample(RoundRequest(processes: false))
         #expect(sampler.status == .inUse(version: AgentProtocol.version))
     }
 
     @Test func anAgentThatFailsHandsTheRoundToMachineStatus() async throws {
-        host.state.withLock { $0.installed = AgentProtocol.version; $0.replyError = "could not read the host's statistics" }
+        installCurrent()
+        host.state.withLock { $0.replyError = "could not read the host's statistics" }
         let sampler = try sampler()
         _ = await sampler.sample(RoundRequest(processes: false))
         #expect(sampler.status == .failed("could not read the host's statistics"))
@@ -287,7 +315,8 @@ final class FakeFallback: HostSampler {
     }
 
     @Test func aLateReplyIsNotTakenForTheRound() async throws {
-        host.state.withLock { $0.installed = AgentProtocol.version; $0.staleReply = true }
+        installCurrent()
+        host.state.withLock { $0.staleReply = true }
         let sampler = try sampler()
         guard case let .reading(reading) = await sampler.sample(RoundRequest(processes: false)) else {
             Issue.record("expected a reading")
@@ -297,7 +326,7 @@ final class FakeFallback: HostSampler {
     }
 
     @Test func theProbesFollowWhatIsOnScreen() async throws {
-        host.state.withLock { $0.installed = AgentProtocol.version }
+        installCurrent()
         let sampler = try sampler()
         _ = await sampler.sample(RoundRequest(processes: false))
         _ = await sampler.sample(RoundRequest(processes: true))
