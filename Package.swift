@@ -12,6 +12,10 @@ let package = Package(
         // FleetBar's reader on a server: Linux (built with the Static Linux
         // SDK, see scripts/build-agents.sh) or macOS.
         .executable(name: "fleetbar-agent", targets: ["FleetBarAgent"]),
+        // What agents run to decide where to place work (docs/agents.md),
+        // as Contents/Helpers/fleetbar in the app. Not "fleetbar" here: on
+        // a case-insensitive disk that is the app's own "FleetBar".
+        .executable(name: "fleetbar-cli", targets: ["FleetBarCLI"]),
     ],
     dependencies: [
         .package(path: "Vendor/Rayon/Foundation/MachineStatus"),
@@ -37,6 +41,11 @@ let package = Package(
         ),
         .executableTarget(
             name: "FleetBar",
+            dependencies: ["FleetBarCore"]
+        ),
+        // `fleetbar` (status, pick, hosts, doctor) without the UI frameworks.
+        .executableTarget(
+            name: "FleetBarCLI",
             dependencies: ["FleetBarCore"]
         ),
         // The app's views, which need a window and the main thread.

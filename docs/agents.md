@@ -1,4 +1,4 @@
-# FleetBar for agents: `fleetbar status` and `fleetbar pick`
+# FleetBar for agents: `fleetbar`
 
 FleetBar already reads this Mac and every server in hosts.json, all day, at
 the pace its power design allows. `fleetbar` hands an agent (Claude Code,
@@ -6,10 +6,18 @@ Codex, an Orca worker or coordinator, a script) what FleetBar holds, so the
 agent can decide where to run work without sampling the machines itself.
 
 ```sh
-scripts/install-cli.sh        # links ~/.local/bin/fleetbar to build/FleetBar.app's binary
-fleetbar pick --cores 4 --memory 8G      # where would a 4-core, 8 GiB job fit?
-fleetbar status                          # every host at a glance
+scripts/install-cli.sh                 # links ~/.local/bin/fleetbar to build/FleetBar.app/Contents/Helpers/fleetbar
+fleetbar doctor                        # is the app answering, are the hosts, is anything missing
+fleetbar pick --cores 4 --memory 8G    # where would a 4-core, 8 GiB job fit?
+fleetbar status                        # every host at a glance
+fleetbar hosts                         # the names --host, --only and --exclude take
 ```
+
+An agent that reads skills gets the short version from
+[`skills/fleetbar/SKILL.md`](../skills/fleetbar/SKILL.md): when to use it,
+what to run first, the decision recipe and what not to do. This guide is the
+whole description. Every command is read-only; there is no auth and no
+write path.
 
 ## Why a CLI, not MCP
 
@@ -19,29 +27,68 @@ agent can branch on. An MCP server could wrap the same source later for a
 client without a shell: the app's snapshot socket (below) is a plain
 request-response protocol any wrapper can speak.
 
+## Conventions
+
+`fleetbar` follows Level 1 of the
+[CLI Agent Spec](https://cli-agent-spec.github.io/requirements/) as its
+[implementation guide](https://cli-agent-spec.github.io/IMPLEMENTING/) lays
+it out:
+
+- **Streams.** stdout carries data only. Warnings, progress, the one-line
+  error and, in JSON mode, `--help`'s text go to stderr. It never prompts,
+  pages or colours.
+- **Format.** JSON when stdout is not a terminal, or when `CI` or `NO_COLOR`
+  is set; a table or text for a person otherwise. `--format json|table`
+  overrides either way, and `--json` is `--format json`. Both may come
+  anywhere on the command line.
+- **One envelope** for every answer, success or failure (see
+  [The envelope](#the-envelope)).
+- **Exit codes** that mean one thing each, with a stable `error.code` for
+  the cause within each (see [Exit codes](#exit-codes-and-error-codes)).
+- **Strict arguments.** An unknown command or flag, a missing or malformed
+  value, a flag given twice or two formats that disagree is exit 2
+  (ARG_ERROR) with `"phase": "validation"` and a hint, before anything
+  runs. Sizes are `8G`, `512M`, `1.5T` or `20GiB` (powers of 1024) or plain
+  bytes; `8 GB` and `1e3` are refused rather than guessed at.
+- **Self-description.** `fleetbar --help` and `fleetbar <command> --help`
+  list the flags and exit codes and end with examples to copy. `fleetbar
+  --schema` prints the command tree as JSON: each command's parameters,
+  its exit codes with `retryable`, `sideEffects` and the error codes that
+  come with them, and the JSON Schema (draft-07) of its `data`; `fleetbar
+  <command> --schema` prints one command's entry. `fleetbar --version`
+  prints the version (one line on a terminal, an envelope otherwise). A
+  bare `fleetbar` prints the help and exits 0.
+
+Where it differs from the spec: keys are camelCase, as the snapshot was
+before the envelope, not snake_case; and `pick`'s "no host fits" is a
+retryable PRECONDITION (exit 4), since hosts' load changes by the minute.
+
 ## How it gets its answer
 
 - **The app is running** (the usual case): `fleetbar` asks it over a Unix
   domain socket, `~/Library/Application Support/FleetBar/fleetbar.sock`,
   which only the user can reach (a 0700 directory, a 0600 socket, and the
   peer's uid checked on every connection). The app answers from what it
-  already holds and samples nothing, in about 10 ms. Each host carries the
-  time of its reading (`sampledAt`, `ageSeconds`) and how it was read
-  (`source`).
+  already holds and samples nothing, in a few milliseconds. Each host
+  carries the time of its reading (`sampledAt`, `ageSeconds`) and how it was
+  read (`source`).
 - **`--refresh`** asks the app to run one round now for the hosts named (or
   all) and answers when they finish, within 12 s. The app runs at most one
   such round per host every 5 seconds, and none for a host read in the
   last 5 seconds, so agents calling it in a loop cannot make it sample
   back to back. A refresh costs each server a round (about 1-10 ms of CPU
-  with FleetBar's agent on it).
+  with FleetBar's agent on it). A host that does not finish in time keeps
+  its older reading, and the answer carries a `REFRESH_INCOMPLETE` warning.
 - **`--procs`** adds each host's busiest processes. The app lists processes
   only while its popover or a detail window is open, so otherwise it runs
-  one round for them, as `--refresh` does.
+  one round for them, as `--refresh` does (spaced out from the rounds that
+  listed processes, not from a plain refresh a moment before).
 - **The app is not running**: `fleetbar` samples every host once itself (two
   rounds a second apart, over ssh, as FleetBar reads a server without its
-  agent), says so on stderr and marks every host `"source": "oneshot"` and
-  the snapshot `"appRunning": false`. That takes a couple of seconds and
-  costs each server a round, so prefer the running app.
+  agent), says so with an `APP_NOT_RUNNING` warning and marks every host
+  `"source": "oneshot"` and the snapshot `"appRunning": false`. That takes a
+  couple of seconds and costs each server a round, so prefer the running
+  app. `fleetbar doctor` says when it is not running.
 
 A host whose reading is older than `--max-age` seconds (default 120: four
 rounds at the default closed interval of 30 s) is `stale`. The app keeps
@@ -49,10 +96,10 @@ reading while its popover is closed, every 30 s by default, so a snapshot
 is normally under 40 s old; with Low Power Mode, a longer closed interval
 in the settings, or a host that stopped answering it can be older.
 
-## `fleetbar status [--json] [--host NAME]... [--procs] [--refresh] [--max-age SECONDS]`
+## `fleetbar status [--host NAME]... [--procs] [--refresh] [--max-age SECONDS]`
 
 Every host (or the hosts named, by name or ssh destination), as a table or,
-with `--json`, as the snapshot below.
+in JSON, as the snapshot below.
 
 ```
 HOST        KIND   SOURCE         AGE  CPU  LOAD 1m/5m  CORES  FREE    MEM AVAIL/TOTAL  DISK FREE  STATE
@@ -63,9 +110,11 @@ Old VM      linux  machinestatus  3h    3%   0.50/0.25     16  15.5  54.0 GiB/64
 ```
 
 `STATE` is `ok`, `busy` (see `headroom.busy`), `stale`, `unreachable` (its
-latest round failed) or `no data yet`.
+latest round failed) or `no data yet`. It exits 0 with the snapshot, 5 when
+a `--host` names no host, and 12 (`ALL_HOSTS_UNREACHABLE`, with the
+snapshot still in `data`) when no host answered its latest round.
 
-## `fleetbar pick [--json] [--cores N] [--memory SIZE] [--disk SIZE] [--only A,B] [--exclude NAME]... [--refresh] [--max-age SECONDS]`
+## `fleetbar pick [--cores N] [--memory SIZE] [--disk SIZE] [--only A,B]... [--exclude NAME]... [--refresh] [--max-age SECONDS]`
 
 The host with the most headroom for new work, why, and the others.
 
@@ -76,47 +125,105 @@ The host with the most headroom for new work, why, and the others.
    `--memory`, and its roomiest disk has `--disk` free. A requirement left
    out is not checked.
 3. Those that fit **rank** by: not busy first, then more free cores, then
-   more available memory, then name.
-
-SIZE is a number with K, M, G or T, powers of 1024 as `df -h` counts
-(`8G`, `512M`, `1.5T`, `20GiB`), or bytes.
+   more available memory, then name. The first is `data.best`.
 
 ```
-pick: Build VM (ssh build-vm)
+best: Build VM (ssh build-vm)
   15.5 free cores of 16 (5-min load 0.25), 54.0 GiB memory available, 838.2 GiB free on /data
 others:
   This Mac: 7.5 free cores of 12 (5-min load 3.75), 16.0 GiB memory available, 327.8 GiB free on /System/Volumes/Data
   Studio Mac: 0.0 free cores of 10 (5-min load 9.50), 2.0 GiB memory available, 18.6 GiB free on /System/Volumes/Data, busy — does not fit: needs 4 free cores, needs 8.0 GiB memory
 not considered:
-  Old VM: unreachable, stale (use --refresh or a larger --max-age)
+  Old VM: unreachable, stale
 ```
 
-**Exit status** (both commands): 0 when it answered and, for `pick`, a host
-fits; **3** when no host fits; **2** for a usage error (a bad flag, an
-unknown host); 1 when there is no answer at all (hosts.json unreadable, the
-app refusing the request).
+It exits 0 when a host fits. When none does it exits **4**
+(`NO_HOST_FITS`, retryable after `retryAfterMs`, 30 s: about one closed
+round) with `data.best` null and every host's `reasons` in
+`data.candidates`; the hint suggests `--refresh` when a host that answers
+was ruled out only for being stale. It exits 5 when `--only` or `--exclude`
+names no host, and 12 when no listed host answered.
+
+## `fleetbar hosts`
+
+The hosts of hosts.json, the names the other commands take, with what the
+app knows of each (without the app: the names and ssh destinations only,
+and an `APP_NOT_RUNNING` warning).
+
+```
+NAME        SSH         KIND   SOURCE         AGENT
+This Mac    -           local  native         -
+Build VM    build-vm    linux  agent          inUse 1.0.0
+Studio Mac  studio-mac  macos  machinestatus  -
+Old VM      old-vm      linux  machinestatus  -
+```
+
+## `fleetbar doctor [--max-age SECONDS]`
+
+Whether `fleetbar` can be relied on, in one call: the app and its socket
+(running, answering, its version against the CLI's), the agent version
+this build installs, each host's answer, freshness and agent, and the setup
+that is missing (`~/.local/bin/fleetbar` not installed, or its directory not
+on PATH). Each problem has a code, a severity and a hint.
+
+```
+problems found
+app: running, version 0.1.0 (/Users/you/Library/Application Support/FleetBar/fleetbar.sock)
+cli: 0.1.0, /Users/you/.local/bin/fleetbar installed, on PATH
+agents: this build installs 1.0.0
+  HOST        KIND   REACHABLE  AGE         SOURCE         AGENT
+  This Mac    local  yes        5s          native         -
+  Build VM    linux  yes        10s         agent          inUse 1.0.0
+  Studio Mac  macos  yes        2s          machinestatus  -
+  Old VM      linux  no         3h (stale)  machinestatus  -
+error: Old VM did not answer its latest round. Hint: Check `ssh old-vm true`; FleetBar keeps trying.
+```
+
+It exits 0 when healthy, 12 when the app is not running or not answering
+(`APP_NOT_RUNNING`, `APP_TIMEOUT`, `APP_UNREACHABLE`; start it first), and 4
+for anything else of severity `error` (`HOST_UNREACHABLE`, `HOST_STALE`,
+`CLI_NOT_INSTALLED`, `CLI_NOT_ON_PATH`, ...); `error` is the first such
+problem, and `data.problems` lists them all. Warnings (`APP_VERSION_MISMATCH`,
+`AGENT_FAILED`, `AGENT_UNSUPPORTED`) do not change the exit code.
+
+## Exit codes and error codes
+
+| Exit | Name | Retryable | `error.code` |
+| --- | --- | --- | --- |
+| 0 | SUCCESS | | |
+| 1 | GENERAL_ERROR | no | `HOSTS_FILE_UNREADABLE`, `APP_REFUSED`, `APP_ANSWER_UNREADABLE` |
+| 2 | ARG_ERROR | no | `UNKNOWN_COMMAND`, `UNKNOWN_FLAG`, `UNEXPECTED_ARGUMENT`, `MISSING_VALUE`, `INVALID_VALUE`, `DUPLICATE_FLAG`, `CONFLICTING_FLAGS` |
+| 4 | PRECONDITION | pick: yes | pick: `NO_HOST_FITS`; doctor: `HOST_UNREACHABLE`, `HOST_STALE`, `CLI_NOT_INSTALLED`, `CLI_NOT_ON_PATH`, ... |
+| 5 | NOT_FOUND | no | `HOST_NOT_FOUND` |
+| 10 | TIMEOUT | yes | `APP_TIMEOUT` |
+| 12 | UNAVAILABLE | yes (status, pick) | `ALL_HOSTS_UNREACHABLE`, `APP_UNREACHABLE`; doctor: `APP_NOT_RUNNING`, `APP_TIMEOUT` |
+
+No command has a side effect, so every exit is safe to retry as far as the
+machines go; `retryable` says whether trying again can give another answer.
+`fleetbar --schema` lists the codes per command.
 
 ## Using it before starting work
 
 ```sh
 # Where to run a build that wants 4 cores, 8 GiB and 20 GiB of disk:
-if target=$(fleetbar pick --json --cores 4 --memory 8G --disk 20G | jq -r '.pickSSH // "local"'); then
+if out=$(fleetbar pick --cores 4 --memory 8G --disk 20G); then
+    target=$(printf '%s' "$out" | jq -r '.data.best.ssh // "local"')
     if [ "$target" = local ]; then make -j4; else ssh "$target" 'cd ~/src/app && make -j4'; fi
 else
-    echo "no host fits right now" >&2      # exit 3: wait, shrink the job, or run it here anyway
+    printf '%s' "$out" | jq -r .error.message >&2   # exit 4: wait, shrink the job, or run it here anyway
 fi
 
 # Right before a long job on a chosen machine, check it with fresh numbers:
-fleetbar status --json --host build-vm --refresh | jq '.hosts[0].headroom'
+fleetbar status --host build-vm --refresh | jq '.data.hosts[0].headroom'
 
 # What is keeping a machine busy:
-fleetbar status --host "Studio Mac" --procs
+fleetbar status --host "Studio Mac" --procs --format table
 ```
 
 - Read `headroom` and `stale` rather than one figure: a host with spare
   cores but `busy: true` is short of memory or under memory pressure.
-- `pickSSH` is the ssh destination to run the work on (nil for this Mac);
-  `pick` is the host's name in FleetBar.
+- `data.best.ssh` is the ssh destination to run the work on (absent for
+  this Mac); `data.best.name` is the host's name in FleetBar.
 - Do not poll faster than the data changes: the app reads a host every 30 s
   while its popover is closed (every 3 s while it is open), so asking more
   often than every 10 s returns the same reading. Use `--refresh` before a
@@ -124,13 +231,32 @@ fleetbar status --host "Studio Mac" --procs
 - A Mac's process list without root holds only the user's own processes
   (`processScope: "user"`); a Linux server's holds everyone's.
 
-## The snapshot, schema version 1
+## The data, schema version 1
 
-`schemaVersion` changes only when a field changes meaning or goes away;
-new fields may appear in version 1. Bytes are bytes, shares are percent
-(0-100; a process's CPU is a share of one core and can pass 100), times are
-ISO 8601 in UTC, and no value is a localized string. A field a host cannot
-report is left out.
+`meta.schemaVersion` (and the snapshot's own `schemaVersion`) changes only
+when a field changes meaning or goes away; new fields may appear in version
+1. Bytes are bytes, shares are percent (0-100; a process's CPU is a share of
+one core and can pass 100), times are ISO 8601 in UTC, and no value is a
+localized string. A field a host cannot report is left out.
+[`skills/fleetbar/references/schema.md`](../skills/fleetbar/references/schema.md)
+lists every field of every command in one place.
+
+### The envelope
+
+| Key | Meaning |
+| --- | --- |
+| `ok` | true exactly when the exit code is 0 |
+| `data` | the command's data below, or null; `pick` keeps it when no host fits, `status` when no host answered, `doctor` always |
+| `error` | null, or `{code, message, retryable, retryAfterMs?, hint?, phase?}`; `phase` is `validation` for an argument error |
+| `warnings` | `[{code, message}]`: `APP_NOT_RUNNING`, `APP_NOT_ANSWERING`, `APP_ANSWER_UNREADABLE`, `REFRESH_INCOMPLETE` |
+| `meta` | `{tool, version, schemaVersion, command?, exitCode, durationMs}`, and `help: true` with `schemaRef` on a `--help` stub |
+
+```json
+{"ok":true,"data":{…},"error":null,"warnings":[],"meta":{"tool":"fleetbar","version":"0.1.0","schemaVersion":1,"command":"pick","exitCode":0,"durationMs":2}}
+{"ok":false,"data":null,"error":{"code":"UNKNOWN_FLAG","message":"pick has no flag --mem.","retryable":false,"hint":"`fleetbar pick --help` lists its flags.","phase":"validation"},"warnings":[],"meta":{"tool":"fleetbar","version":"0.1.0","schemaVersion":1,"command":"pick","exitCode":2,"durationMs":0}}
+```
+
+### `status`: the snapshot
 
 Top level:
 
@@ -139,6 +265,7 @@ Top level:
 | `schemaVersion` | int | 1 |
 | `generatedAt` | ISO 8601 | when this answer was made |
 | `appRunning` | bool | false: the CLI sampled once itself (`source: "oneshot"`) |
+| `appVersion` | string? | the running app's version |
 | `maxAgeSeconds` | number | a host older than this is `stale` |
 | `hosts` | array | one entry per host of hosts.json, in its order |
 
@@ -153,6 +280,7 @@ Per host:
 | `reachable` | bool | its latest round answered |
 | `consecutiveFailures` | int | rounds in a row without an answer |
 | `source` | `native`, `agent`, `machinestatus`, `oneshot` | this Mac's kernel, FleetBar's agent on the server, MachineStatus's commands over ssh, or the CLI's own sampling |
+| `agent` | `{state, version?}`? | a server's agent as the app last saw it: `checking`, `inUse` (with its version), `installing`, `failed`, `unsupported` or `off` |
 | `sampledAt` | ISO 8601? | when the reading below was taken |
 | `ageSeconds` | number? | `generatedAt` less `sampledAt` |
 | `stale` | bool | no reading, or one older than `maxAgeSeconds` |
@@ -163,11 +291,11 @@ Per host:
 | `disks` | `[{mount, totalBytes, freeBytes}]` | main disk first; `freeBytes` is what a user without root can use |
 | `network` | `{rxBytesPerSecond, txBytesPerSecond}` | summed over physical interfaces |
 | `gpu` | `{percent}`? | the busiest GPU, when its round read GPUs (an open popover or detail window, or an NVIDIA server) |
-| `processes` | `[{pid, name, user, cpuPercent, rssBytes?}]`? | only with `--procs`, busiest first |
+| `processes` | `[{pid, name, user, cpuPercent, rssBytes?}]`? | only with `--procs`: the busiest by CPU the latest round listed, first to last (three, as the popover's card shows, or up to 15 while the host's detail window is open) |
 | `processScope` | `all`, `user` | whether `processes` are every user's or the user's own |
 | `headroom` | `{freeCores?, availableMemoryBytes, busy}` | `freeCores`: logical CPUs less the 1-minute load, at least 0. `busy`: load of 0.9 per core or more, under a tenth of memory available, or memory pressure |
 
-An example (made-up hosts; `fleetbar status --json --procs`, two of four
+An example (made-up hosts; `fleetbar status --procs | jq .data`, two of four
 hosts shown):
 
 ```json
@@ -248,20 +376,34 @@ hosts shown):
 }
 ```
 
-`fleetbar pick --json` prints the requirements, `pick` and `pickSSH` (null
-when none fits), and every host, those that fit first and best first:
+### `pick`
 
-| Field | Meaning |
+`data.best` is the host to run the work on, or null when none fits;
+`data.candidates` holds every host: those that fit, best first, then those
+that do not, then those not considered. `data.requirements` is what was
+asked (`cores`, `memoryBytes`, `diskBytes`, `only`, `exclude`).
+
+| Candidate field | Meaning |
 | --- | --- |
 | `name`, `ssh`, `kind` | as in the snapshot |
 | `considered` | listed, reachable and fresh |
-| `fits`, `rank` | `rank` 1 is the pick; absent for a host that does not fit |
+| `fits`, `rank` | `rank` 1 is `best`; absent for a host that does not fit |
 | `reasons` | why not: `excluded`, `notListed`, `unreachable`, `stale`, `cores`, `memory`, `disk` |
 | `headroom`, `logicalCores`, `loadFive`, `ageSeconds` | as in the snapshot |
 | `maxDiskFreeBytes`, `maxDiskMount` | the roomiest disk |
 
+### `hosts` and `doctor`
+
+`hosts`: `{appRunning, hosts: [{name, ssh?, kind?, source?, reachable?, agent?}]}`.
+
+`doctor`: `{healthy, app: {running, socketPath, version?}, cli: {version,
+installedPath, linked, onPath}, agentVersion, hosts: [{name, kind?,
+reachable?, stale?, ageSeconds?, source?, agent?}], problems: [{code,
+severity, message, hint?}]}`.
+
 The JSON example is the output the tests pin (`SnapshotSchemaTests`),
-reformatted and cut to two hosts, and a test checks the two match.
+reformatted and cut to two hosts, and a test checks the two match; another
+pins `pick`'s.
 
 ## The socket protocol
 

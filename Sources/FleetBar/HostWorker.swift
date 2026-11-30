@@ -69,8 +69,11 @@ final class HostWorker {
     var visibleDetailWindows: Set<Int> = []
     private(set) var inFlight = false
     private(set) var lastFinished: ContinuousClock.Instant?
-    /// When a `refresh` from the CLI last started a round here.
+    /// When a `refresh` from the CLI last started a round here, and one
+    /// that listed processes: a request for processes is spaced out only
+    /// from rounds that read them.
     var lastRefresh: ContinuousClock.Instant?
+    var lastProcessRefresh: ContinuousClock.Instant?
     private(set) var lastOutcome: RoundOutcome?
     private(set) var previousOutcome: RoundOutcome?
     private(set) var consecutiveFailures = 0

@@ -20,48 +20,19 @@ import Testing
         #expect(CLICommand.parse(["--add-host=Build VM=build-vm"]) == .command(.addHost(added)))
     }
 
-    @Test func statusTakesItsFlagsInAnyOrder() {
-        #expect(CLICommand.parse(["status"]) == .command(.status(StatusOptions())))
-        #expect(CLICommand.parse(["status", "--json", "--procs"]) == .command(.status(StatusOptions(json: true, processes: true))))
-        #expect(CLICommand.parse(["status", "--host", "Build VM", "--host=studio-mac", "--refresh"]) == .command(.status(StatusOptions(hosts: ["Build VM", "studio-mac"], refresh: true))))
-        #expect(CLICommand.parse(["status", "--max-age", "30"]) == .command(.status(StatusOptions(maxAge: 30))))
-        #expect(CLICommand.parse(["status", "--max-age=0"]) == .command(.status(StatusOptions(maxAge: 0))))
-        #expect(CLICommand.parse(["status", "--help"]) == .command(.help))
-    }
-
-    @Test func pickTakesRequirementsAndNames() {
-        let options = PickOptions(json: true, requirements: PlacementRequirements(cores: 4, memoryBytes: 8 << 30, diskBytes: 20 << 30, only: ["A", "B"], exclude: ["C", "D"]))
-        #expect(CLICommand.parse(["pick", "--json", "--cores", "4", "--memory", "8G", "--disk=20GiB", "--only", "A,B", "--exclude", "C", "--exclude=D"]) == .command(.pick(options)))
-        #expect(CLICommand.parse(["pick"]) == .command(.pick(PickOptions())))
-        #expect(CLICommand.parse(["pick", "--cores", "0.5", "--refresh", "--max-age", "60"]) == .command(.pick(PickOptions(requirements: PlacementRequirements(cores: 0.5), refresh: true, maxAge: 60))))
-    }
-
-    @Test func asFleetbarTheBinaryNeverStartsTheApp() {
-        #expect(CLICommand.parse([], invokedAs: "/Users/me/.local/bin/fleetbar") == .command(.help))
-        #expect(CLICommand.parse(["help"], invokedAs: "fleetbar") == .command(.help))
-        #expect(CLICommand.parse(["--list-hosts"], invokedAs: "fleetbar") == .command(.listHosts))
-        #expect(CLICommand.parse(["stats"], invokedAs: "fleetbar") == .invalid("unknown command stats"))
-        #expect(CLICommand.parse(["status"], invokedAs: "/Applications/FleetBar.app/Contents/MacOS/FleetBar") == .command(.status(StatusOptions())))
+    @Test func fleetbarCommandLinesGoToTheAgentsCLI() {
+        #expect(CLICommand.parse(["status", "--json"]) == .command(.fleet(["status", "--json"])))
+        #expect(CLICommand.parse(["pick", "--cores", "4"]) == .command(.fleet(["pick", "--cores", "4"])))
+        #expect(CLICommand.parse(["hosts"]) == .command(.fleet(["hosts"])))
+        #expect(CLICommand.parse(["doctor"]) == .command(.fleet(["doctor"])))
+        #expect(CLICommand.parse(["help"]) == .command(.fleet(["help"])))
+        // Started as fleetbar, everything is the agents' CLI, a bare call too.
+        #expect(CLICommand.parse([], invokedAs: "/Users/me/.local/bin/fleetbar") == .command(.fleet([])))
+        #expect(CLICommand.parse(["--version"], invokedAs: "fleetbar") == .command(.fleet(["--version"])))
         // The app's own name with no flags still starts the app.
         #expect(CLICommand.parse([], invokedAs: "/Applications/FleetBar.app/Contents/MacOS/FleetBar") == .app)
         // The old flag says where it went.
         #expect(CLICommand.parse(["--json"]) == .invalid("--json is now `status --json`"))
-    }
-
-    @Test(arguments: [
-        ["status", "--bogus"], ["status", "extra"], ["status", "--host"], ["status", "--host", "--json"], ["status", "--host="],
-        ["status", "--max-age"], ["status", "--max-age", "-1"], ["status", "--max-age", "86401"], ["status", "--max-age", "soon"],
-        ["status", "--json=1"], ["status", "--procs=yes"],
-        ["pick", "--cores"], ["pick", "--cores", "0"], ["pick", "--cores", "-2"], ["pick", "--cores", "many"],
-        ["pick", "--memory"], ["pick", "--memory", "8X"], ["pick", "--memory", "0"], ["pick", "--disk", "G"],
-        ["pick", "--only"], ["pick", "--only", "A,,B"], ["pick", "--only", ","], ["pick", "--exclude"],
-        ["pick", "--host", "A"], ["pick", "extra"],
-    ])
-    func statusAndPickMistakesAreUsageErrors(arguments: [String]) {
-        guard case .invalid = CLICommand.parse(arguments) else {
-            Issue.record("\(arguments) should be invalid")
-            return
-        }
     }
 
     @Test func benchTakesThePopoverStateAndSeconds() {

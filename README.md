@@ -125,14 +125,55 @@ On the Mac the agents took FleetBar and its ssh from 0.042% to 0.006% closed and
 ## For agents: `fleetbar`
 
 ```sh
-scripts/install-cli.sh                        # ~/.local/bin/fleetbar -> build/FleetBar.app's binary
-fleetbar pick --cores 4 --memory 8G           # the host with the most headroom that fits; exit 3 if none
-fleetbar status --json                        # every host: freshness, CPU, load, memory, disks, headroom
+scripts/install-cli.sh                 # ~/.local/bin/fleetbar -> build/FleetBar.app/Contents/Helpers/fleetbar
+fleetbar doctor                        # is the app answering, are the hosts, is anything missing
+fleetbar pick --cores 4 --memory 8G    # the host with the most headroom that fits (data.best); exit 4 if none
+fleetbar status                        # every host: freshness, CPU, load, memory, disks, headroom
+fleetbar hosts                         # the names --host, --only and --exclude take
 ```
 
-`fleetbar` is how an agent (Claude Code, Codex, an Orca worker, a script) decides where to run work. It reads the running app's snapshot over a Unix domain socket only the user can reach (`~/Library/Application Support/FleetBar/fleetbar.sock`), in about 10 ms and without sampling anything: each host comes with when it was read and how (this Mac's kernel, FleetBar's agent, MachineStatus). `--refresh` asks the app for a round now (at most one per host every 5 s), `--procs` adds the busiest processes, and a host older than `--max-age` (120 s) is marked stale. When the app is not running, `fleetbar` samples every host once itself and says so (`"source": "oneshot"`). `pick` ranks the reachable, fresh hosts by free cores (logical CPUs less the 1-minute load) and available memory and checks `--cores`, `--memory` and `--disk`; it exits 0 when a host fits, 3 when none does and 2 for a usage error. The JSON is versioned (`schemaVersion: 1`). [docs/agents.md](docs/agents.md) is the guide: the rules, every field and its unit, examples.
+`fleetbar` is how an agent (Claude Code, Codex, an Orca worker, a script) decides where to run work. It reads the running app's snapshot over a Unix domain socket only the user can reach (`~/Library/Application Support/FleetBar/fleetbar.sock`), in a few milliseconds and without sampling anything: each host comes with when it was read and how (this Mac's kernel, FleetBar's agent, MachineStatus). `--refresh` asks the app for a round now (at most one per host every 5 s), `--procs` adds the busiest processes, and a host older than `--max-age` (120 s) is marked stale. When the app is not running, `fleetbar` samples every host once itself and says so (`"source": "oneshot"`). `pick` ranks the reachable, fresh hosts by free cores (logical CPUs less the 1-minute load) and available memory and checks `--cores`, `--memory` and `--disk`. Every command is read-only: there is no auth and no write path. [docs/agents.md](docs/agents.md) is the guide: the rules, every field and its unit, examples.
+
+- **The skill.** [`skills/fleetbar/SKILL.md`](skills/fleetbar/SKILL.md) is an [Agent Skill](https://agentskills.io/specification) that tells an agent when and how to use `fleetbar`: check it is installed, run `doctor` first, pick, read `data.best`, fall back on exit 4, and what not to do; [`references/schema.md`](skills/fleetbar/references/schema.md) lists every field. Link it where agents look for skills: `ln -s "$PWD/skills/fleetbar" ~/.agents/skills/fleetbar` (Codex reads that folder) and `ln -s ../../.agents/skills/fleetbar ~/.claude/skills/fleetbar` (Claude Code).
+- **Self-description.** `fleetbar --help` and `fleetbar <command> --help` are short: the flags, the exit codes and examples to copy. `fleetbar --schema` prints the command tree as JSON (each command's parameters, its exit codes with `retryable` and side effects, and the JSON Schema of its `data`); `fleetbar <command> --schema` prints one. `fleetbar --version` prints the version.
+- **Conventions.** It follows Level 1 of the [CLI Agent Spec requirements](https://cli-agent-spec.github.io/requirements/), as its [implementation guide](https://cli-agent-spec.github.io/IMPLEMENTING/) lays them out: data on stdout and everything else on stderr, JSON when stdout is not a terminal, one envelope, stable error codes, distinct exit codes, strict arguments, no prompts. Where it differs: keys are camelCase, as the snapshot already was, rather than snake_case.
 
 It is a CLI rather than an MCP server because every agent that would use it has a shell, and a CLI needs no server per session and no setup per client. An MCP server could wrap the same socket later for a client without a shell: it is a one-line JSON request and a one-line JSON answer.
+
+### The JSON policy
+
+- **Streams.** stdout carries data only: one JSON document per call when stdout is not a terminal (or `CI` or `NO_COLOR` is set), the table for a person otherwise. `--format json|table` overrides, `--json` is `--format json`. Warnings, the one-line error and, in JSON mode, `--help`'s text go to stderr. It never prompts, pages or colours.
+- **The envelope.** Every answer, success or failure, has the same five keys. Success: `ok` true, the command's `data`, `error` null.
+
+  ```json
+  {"ok":true,"data":{…},"error":null,"warnings":[],"meta":{"tool":"fleetbar","version":"0.1.0","schemaVersion":1,"command":"hosts","exitCode":0,"durationMs":1}}
+  ```
+
+  An error: `ok` false and `error` with a stable `code`, a `message`, `retryable`, `retryAfterMs` when a retry can help, and a `hint` saying what to do; an argument error adds `"phase":"validation"`. `data` is null, except where it still helps: `pick` keeps its candidates when none fits, and `doctor` always gives its report. The same message goes to stderr on one line.
+
+  ```json
+  {"ok":false,"data":null,"error":{"code":"HOST_NOT_FOUND","message":"No host is named \"gpu-box\".","retryable":false,"hint":"`fleetbar hosts` lists the names: This Mac, Build VM, Studio Mac, Old VM."},"warnings":[],"meta":{"tool":"fleetbar","version":"0.1.0","schemaVersion":1,"command":"status","exitCode":5,"durationMs":0}}
+  ```
+
+- **Exit codes.** 0 success; 1 general error; 2 bad arguments (nothing ran); 4 precondition: no host fits (`pick`, retryable after 30 s) or setup is missing (`doctor`); 5 unknown host; 10 timeout; 12 unavailable: the app or every host is not answering. `error.code` names the cause within each; branch on those, never on the message.
+- **Versioning.** `meta.schemaVersion` (1) changes only when a field changes meaning or goes away; new fields may appear.
+
+One example per command family (made-up hosts, `data` cut down with jq):
+
+```console
+$ fleetbar status --host build-vm | jq -c '.data.hosts[0] | {name, ssh, source, stale, ageSeconds, headroom}'
+{"name":"Build VM","ssh":"build-vm","source":"agent","stale":false,"ageSeconds":10,"headroom":{"availableMemoryBytes":57982058496,"busy":false,"freeCores":15.5}}
+$ fleetbar pick --cores 4 --memory 8G | jq -c '.data.best | {name, ssh, rank, headroom}'
+{"name":"Build VM","ssh":"build-vm","rank":1,"headroom":{"availableMemoryBytes":57982058496,"busy":false,"freeCores":15.5}}
+$ fleetbar pick --cores 32 | jq -c '{exitCode: .meta.exitCode, best: .data.best, error}'
+{"exitCode":4,"best":null,"error":{"code":"NO_HOST_FITS","hint":"Wait and try again, ask for less, or run the work where `data.candidates[0]` has the most room.","message":"No host fits with 32 free cores right now.","retryAfterMs":30000,"retryable":true}}
+$ fleetbar hosts | jq -c '.data.hosts[1]'
+{"agent":{"state":"inUse","version":"1.0.0"},"kind":"linux","name":"Build VM","reachable":true,"source":"agent","ssh":"build-vm"}
+$ fleetbar doctor | jq -c '{healthy: .data.healthy, problems: .data.problems}'
+{"healthy":false,"problems":[{"code":"HOST_UNREACHABLE","hint":"Check `ssh old-vm true`; FleetBar keeps trying.","message":"Old VM did not answer its latest round.","severity":"error"}]}
+$ fleetbar pick --mem 8G | jq -c '.error'
+{"code":"UNKNOWN_FLAG","hint":"`fleetbar pick --help` lists its flags.","message":"pick has no flag --mem.","phase":"validation","retryable":false}
+```
 
 ## Measuring: `--bench`
 
@@ -227,4 +268,6 @@ shows every round (outcome, failures, popover state), pauses, hosts that stop or
 - `Tests/FleetBarTests` — tests of the app's views that need a window, such as the detail window's observer surviving the switch from "loading" to the pane.
 - `Vendor/Rayon` — Rayon at a pinned commit; only `Foundation/MachineStatus` is used, for the servers. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - `scripts` — `make-app.sh` builds the app bundle, `build-agents.sh` the agents, `install-cli.sh` links `fleetbar` into ~/.local/bin; `rusage.swift` measures a running process.
-- `docs/agents.md` — the guide to `fleetbar status` and `fleetbar pick` and the JSON schema.
+- `Sources/FleetBarCLI` — the `fleetbar` executable agents run, without the app's UI (`Contents/Helpers/fleetbar` in the bundle); `FleetCLI`, its argument parser and its `--help` and `--schema` live in FleetBarCore.
+- `docs/agents.md` — the guide to `fleetbar` (status, pick, hosts, doctor), its envelope and exit codes, and the JSON schema.
+- `skills/fleetbar` — the Agent Skill for `fleetbar`, with the full field reference in `references/schema.md`.

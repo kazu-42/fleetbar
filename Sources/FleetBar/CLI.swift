@@ -22,10 +22,8 @@ enum CLI {
             case let .removeHost(name):
                 try store.save(HostList.removing(named: name, from: store.load()))
                 print("Removed \(name) from \(store.url.path)")
-            case let .status(options):
-                return emit(await FleetCLI.status(options, context: fleetContext))
-            case let .pick(options):
-                return emit(await FleetCLI.pick(options, context: fleetContext))
+            case let .fleet(arguments):
+                return emit(await FleetCLI.run(arguments, context: .standard))
             case let .bench(mode, seconds, agents):
                 return await Bench.run(mode: mode, seconds: seconds, agents: agents)
             case .renderScreenshots, .checkWindows:
@@ -40,22 +38,6 @@ enum CLI {
 }
 
 extension CLI {
-    /// The running app over its socket, or one sampling of the CLI's own
-    /// (MachineStatus over ssh, as the app reads a server without its
-    /// agent) when the app is not running.
-    static var fleetContext: FleetCLI.Context {
-        FleetCLI.Context(
-            hosts: { try HostStore().load() },
-            oneshot: { hosts, processes, maxAge in
-                let controlDirectory = CommandRunner.prepareControlDirectory()
-                let results = await OneshotSampler.sample(hosts) { host in
-                    HostSamplers.make(for: host, controlDirectory: controlDirectory)
-                }
-                return OneshotSampler.snapshot(hosts, results: results, now: Date(), maxAge: maxAge, processes: processes)
-            }
-        )
-    }
-
     static func emit(_ output: CLIOutput) -> Int32 {
         if !output.stdout.isEmpty { FileHandle.standardOutput.write(Data(output.stdout.utf8)) }
         if !output.stderr.isEmpty { FileHandle.standardError.write(Data(output.stderr.utf8)) }

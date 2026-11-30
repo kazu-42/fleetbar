@@ -1,6 +1,12 @@
 import Foundation
 
-/// What `fleetbar status --json` prints: every host's latest reading as the
+/// FleetBar's version, as Support/Info.plist gives it (a test keeps the two
+/// equal). The CLI's envelope and `--version` carry it.
+public enum FleetBarVersion {
+    public static let current = "0.1.0"
+}
+
+/// The `data` of `fleetbar status`: every host's latest reading as the
 /// running app holds it (or as one sampling of its own read it), with how
 /// old it is and where it came from, for agents that decide where to run
 /// work. Schema version 1, documented in docs/agents.md. Bytes are bytes,
@@ -20,14 +26,30 @@ public struct FleetSnapshot: Codable, Sendable, Equatable {
     public var appRunning: Bool
     /// A host whose reading is older than this many seconds is `stale`.
     public var maxAgeSeconds: Double
+    /// The running app's version; absent when the CLI sampled on its own.
+    public var appVersion: String?
     public var hosts: [Host]
 
-    public init(generatedAt: Date, appRunning: Bool, maxAgeSeconds: Double, hosts: [Host]) {
+    public init(generatedAt: Date, appRunning: Bool, maxAgeSeconds: Double, appVersion: String? = nil, hosts: [Host]) {
         schemaVersion = Self.schemaVersion
         self.generatedAt = generatedAt
         self.appRunning = appRunning
         self.maxAgeSeconds = maxAgeSeconds
+        self.appVersion = appVersion
         self.hosts = hosts
+    }
+
+    /// A server's agent as the app last saw it.
+    public struct Agent: Codable, Sendable, Equatable {
+        /// `checking`, `inUse`, `installing`, `failed`, `unsupported` or `off`.
+        public var state: String
+        /// The agent's version while it is in use.
+        public var version: String?
+
+        public init(state: String, version: String? = nil) {
+            self.state = state
+            self.version = version
+        }
     }
 
     public enum Kind: String, Codable, Sendable {
@@ -81,6 +103,8 @@ public struct FleetSnapshot: Codable, Sendable, Equatable {
         /// lists only the user's own without root).
         public var processScope: ProcessScope?
         public var headroom: Headroom?
+        /// A server's agent; absent for this Mac and in a one-off sampling.
+        public var agent: Agent?
     }
 
     public struct CPU: Codable, Sendable, Equatable {
@@ -338,7 +362,8 @@ public enum RefreshPlan {
 
     /// `age` of the latest reading (nil before the first), whether it has
     /// a process list, and seconds since a refresh last started a round
-    /// for the host (nil if none did).
+    /// for the host that would do for this request (one that listed
+    /// processes, when they are wanted; nil if none did).
     public static func decide(age: Double?, hasProcesses: Bool, wantsProcesses: Bool, maxAge: Double, inFlight: Bool, sinceRefresh: Double?) -> Decision {
         if inFlight { return .wait }
         let recent = age.map { $0 <= max(maxAge, 0) || $0 < minimumInterval } ?? false

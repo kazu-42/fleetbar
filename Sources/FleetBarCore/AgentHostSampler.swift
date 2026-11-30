@@ -23,6 +23,18 @@ public enum AgentStatus: Sendable, Equatable {
         return false
     }
 
+    /// The snapshot's name for the state (`fleetbar hosts`, `doctor`).
+    public var snapshot: FleetSnapshot.Agent {
+        switch self {
+        case .checking: FleetSnapshot.Agent(state: "checking")
+        case let .inUse(version): FleetSnapshot.Agent(state: "inUse", version: version)
+        case .installing: FleetSnapshot.Agent(state: "installing")
+        case .failed: FleetSnapshot.Agent(state: "failed")
+        case .unsupported: FleetSnapshot.Agent(state: "unsupported")
+        case .off: FleetSnapshot.Agent(state: "off")
+        }
+    }
+
     /// How `--bench` names the path a server was read by.
     public var benchLabel: String {
         switch self {

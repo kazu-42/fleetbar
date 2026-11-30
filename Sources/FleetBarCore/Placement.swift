@@ -22,22 +22,19 @@ public struct PlacementRequirements: Codable, Sendable, Equatable {
     }
 }
 
-/// What `fleetbar pick --json` prints: the requirements, the host picked
-/// (nil when none fits) and every host with why it ranks where it does.
+/// `fleetbar pick`'s data: the requirements, the best host that fits
+/// (null when none does) and every host ranked, with why.
 public struct PlacementResult: Codable, Sendable, Equatable {
-    public var schemaVersion: Int
     public var generatedAt: Date
     public var appRunning: Bool
     public var maxAgeSeconds: Double
     public var requirements: PlacementRequirements
-    /// The best host that fits, by name; nil when none does.
-    public var pick: String?
-    /// Its ssh destination, to run the work there; nil for this Mac (or
-    /// when none fits).
-    public var pickSSH: String?
+    /// The host to run the work on: the first of `candidates` when it
+    /// fits; null when none does.
+    public var best: Candidate?
     /// Every host: those that fit, best first, then those that do not,
     /// then those not considered.
-    public var hosts: [Candidate]
+    public var candidates: [Candidate]
 
     public struct Candidate: Codable, Sendable, Equatable {
         public var name: String
@@ -73,6 +70,22 @@ public struct PlacementResult: Codable, Sendable, Equatable {
         case memory
         /// No disk with `--disk` free.
         case disk
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case generatedAt, appRunning, maxAgeSeconds, requirements, best, candidates
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(generatedAt, forKey: .generatedAt)
+        try container.encode(appRunning, forKey: .appRunning)
+        try container.encode(maxAgeSeconds, forKey: .maxAgeSeconds)
+        try container.encode(requirements, forKey: .requirements)
+        // null rather than absent when no host fits: it is the field an
+        // agent reads first.
+        try container.encode(best, forKey: .best)
+        try container.encode(candidates, forKey: .candidates)
     }
 }
 
@@ -137,14 +150,12 @@ public enum Placement {
             fitting[index].rank = index + 1
         }
         return PlacementResult(
-            schemaVersion: FleetSnapshot.schemaVersion,
             generatedAt: snapshot.generatedAt,
             appRunning: snapshot.appRunning,
             maxAgeSeconds: snapshot.maxAgeSeconds,
             requirements: requirements,
-            pick: fitting.first?.name,
-            pickSSH: fitting.first?.ssh,
-            hosts: fitting + short + unconsidered
+            best: fitting.first,
+            candidates: fitting + short + unconsidered
         )
     }
 

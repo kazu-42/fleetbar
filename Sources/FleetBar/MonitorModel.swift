@@ -529,8 +529,9 @@ final class MonitorModel {
             generatedAt: now,
             appRunning: true,
             maxAgeSeconds: maxAge,
+            appVersion: FleetBarVersion.current,
             hosts: selected(names).map { worker in
-                FleetSnapshot.Host(
+                var host = FleetSnapshot.Host(
                     entry: worker.host,
                     reading: worker.reading,
                     consecutiveFailures: worker.consecutiveFailures,
@@ -539,6 +540,8 @@ final class MonitorModel {
                     maxAge: maxAge,
                     processes: processes
                 )
+                host.agent = worker.agentStatus?.snapshot
+                return host
             }
         )
     }
@@ -560,7 +563,7 @@ final class MonitorModel {
                     wantsProcesses: processes,
                     maxAge: maxAge,
                     inFlight: worker.inFlight,
-                    sinceRefresh: worker.lastRefresh.map { (ContinuousClock.now - $0).seconds }
+                    sinceRefresh: (processes ? worker.lastProcessRefresh : worker.lastRefresh).map { (ContinuousClock.now - $0).seconds }
                 )
                 switch decision {
                 case .fresh, .tooSoon:
@@ -571,6 +574,7 @@ final class MonitorModel {
                     guard !stopped else { continue }
                     let rounds = worker.counts.rounds
                     worker.lastRefresh = .now
+                    if processes { worker.lastProcessRefresh = .now }
                     worker.trigger(RoundRequest(processes: popoverOpen || processes, detail: worker.detailVisible))
                     waiting.append((worker, rounds))
                 }

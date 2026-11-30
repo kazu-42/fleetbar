@@ -9,37 +9,37 @@ import Testing
         let result = Placement.pick(snapshot, PlacementRequirements())
         // 15.5 free cores beats 7.5; the busy Mac over SSH comes last; the
         // host that stopped answering hours ago is not considered.
-        #expect(result.pick == "Build VM")
-        #expect(result.pickSSH == "build-vm")
-        #expect(result.hosts.map(\.name) == ["Build VM", "This Mac", "Studio Mac", "Old VM"])
-        #expect(result.hosts.map(\.rank) == [1, 2, 3, nil])
-        #expect(result.hosts[3].reasons == [.unreachable, .stale])
-        #expect(!result.hosts[3].considered)
+        #expect(result.best?.name == "Build VM")
+        #expect(result.best?.ssh == "build-vm")
+        #expect(result.candidates.map(\.name) == ["Build VM", "This Mac", "Studio Mac", "Old VM"])
+        #expect(result.candidates.map(\.rank) == [1, 2, 3, nil])
+        #expect(result.candidates[3].reasons == [.unreachable, .stale])
+        #expect(!result.candidates[3].considered)
     }
 
     @Test func requirementsRuleOutHostsThatCannotTakeTheWork() {
         // 8 free cores: only the Linux server has them.
         var result = Placement.pick(snapshot, PlacementRequirements(cores: 8))
-        #expect(result.pick == "Build VM")
-        #expect(result.hosts.first { $0.name == "This Mac" }?.reasons == [.cores])
+        #expect(result.best?.name == "Build VM")
+        #expect(result.candidates.first { $0.name == "This Mac" }?.reasons == [.cores])
         // 20 GiB of memory: This Mac has 16 available.
         result = Placement.pick(snapshot, PlacementRequirements(memoryBytes: 20 << 30, only: ["This Mac", "studio-mac"]))
-        #expect(result.pick == nil)
-        #expect(result.hosts.first { $0.name == "This Mac" }?.reasons == [.memory])
-        #expect(result.hosts.first { $0.name == "Studio Mac" }?.reasons == [.memory])
-        #expect(result.hosts.first { $0.name == "Build VM" }?.reasons == [.notListed])
+        #expect(result.best?.name == nil)
+        #expect(result.candidates.first { $0.name == "This Mac" }?.reasons == [.memory])
+        #expect(result.candidates.first { $0.name == "Studio Mac" }?.reasons == [.memory])
+        #expect(result.candidates.first { $0.name == "Build VM" }?.reasons == [.notListed])
         // The roomiest disk counts, not the first: /data has 900 GB free.
         result = Placement.pick(snapshot, PlacementRequirements(diskBytes: 500_000_000_000))
-        #expect(result.pick == "Build VM")
-        #expect(result.hosts.first { $0.name == "Build VM" }?.maxDiskMount == "/data")
-        #expect(result.hosts.first { $0.name == "This Mac" }?.reasons == [.disk])
+        #expect(result.best?.name == "Build VM")
+        #expect(result.candidates.first { $0.name == "Build VM" }?.maxDiskMount == "/data")
+        #expect(result.candidates.first { $0.name == "This Mac" }?.reasons == [.disk])
     }
 
     @Test func excludedHostsAreLeftOutByNameOrSSHDestination() {
         let result = Placement.pick(snapshot, PlacementRequirements(exclude: ["build-vm"]))
-        #expect(result.pick == "This Mac")
-        #expect(result.pickSSH == nil)
-        #expect(result.hosts.first { $0.name == "Build VM" }?.reasons == [.excluded])
+        #expect(result.best?.name == "This Mac")
+        #expect(result.best?.ssh == nil)
+        #expect(result.candidates.first { $0.name == "Build VM" }?.reasons == [.excluded])
     }
 
     @Test func aStaleReadingIsNotTrusted() {
@@ -47,9 +47,9 @@ import Testing
         // (2 s) is fresh, and it is busy and full.
         let tight = FleetCLI.restaled(snapshot, maxAge: 4)
         let result = Placement.pick(tight, PlacementRequirements(cores: 1))
-        #expect(result.pick == nil)
-        #expect(result.hosts.first { $0.name == "Build VM" }?.reasons == [.stale])
-        #expect(result.hosts.first { $0.name == "Studio Mac" }?.reasons == [.cores])
+        #expect(result.best?.name == nil)
+        #expect(result.candidates.first { $0.name == "Build VM" }?.reasons == [.stale])
+        #expect(result.candidates.first { $0.name == "Studio Mac" }?.reasons == [.cores])
     }
 
     @Test func busyHostsRankLast() {

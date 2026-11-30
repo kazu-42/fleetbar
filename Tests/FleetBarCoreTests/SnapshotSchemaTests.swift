@@ -298,8 +298,28 @@ import Testing
     static let pickGolden = #"""
 {
   "appRunning" : true,
-  "generatedAt" : "2026-11-30T12:00:00Z",
-  "hosts" : [
+  "best" : {
+    "ageSeconds" : 10,
+    "considered" : true,
+    "fits" : true,
+    "headroom" : {
+      "availableMemoryBytes" : 57982058496,
+      "busy" : false,
+      "freeCores" : 15.5
+    },
+    "kind" : "linux",
+    "loadFive" : 0.25,
+    "logicalCores" : 16,
+    "maxDiskFreeBytes" : 900000000000,
+    "maxDiskMount" : "/data",
+    "name" : "Build VM",
+    "rank" : 1,
+    "reasons" : [
+
+    ],
+    "ssh" : "build-vm"
+  },
+  "candidates" : [
     {
       "ageSeconds" : 10,
       "considered" : true,
@@ -384,9 +404,8 @@ import Testing
       "ssh" : "old-vm"
     }
   ],
+  "generatedAt" : "2026-11-30T12:00:00Z",
   "maxAgeSeconds" : 120,
-  "pick" : "Build VM",
-  "pickSSH" : "build-vm",
   "requirements" : {
     "cores" : 4,
     "exclude" : [
@@ -396,8 +415,7 @@ import Testing
     "only" : [
 
     ]
-  },
-  "schemaVersion" : 1
+  }
 }
 """#
 }

@@ -76,4 +76,22 @@ import Testing
         #expect(model.roundCounts.first?.counts.rounds == rounds + 1)
         await model.stopSampling()
     }
+
+    @Test func processesAfterAPlainRefreshAreNotHeldBackByIt() async throws {
+        let (model, directory) = try model()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        #expect(model.startHeadless(popoverOpen: false))
+        await firstReading(model)
+        let rounds = model.roundCounts.first?.counts.rounds ?? 0
+        // A plain refresh 6 s after the first reading runs a round without
+        // processes…
+        try await Task.sleep(for: .seconds(RefreshPlan.minimumInterval + 1))
+        _ = await model.refresh(hosts: nil, processes: false, maxAge: 0, timeout: 5)
+        #expect(model.roundCounts.first?.counts.rounds == rounds + 1)
+        // …and asking for processes right after still gets them.
+        let snapshot = await model.refresh(hosts: nil, processes: true, maxAge: 120, timeout: 8)
+        #expect(model.roundCounts.first?.counts.rounds == rounds + 2)
+        #expect(snapshot.hosts.first?.processes != nil)
+        await model.stopSampling()
+    }
 }

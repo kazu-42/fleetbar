@@ -1,14 +1,14 @@
 #!/bin/bash
 # Links `fleetbar`, the CLI agents use to decide where to run work, into
-# ~/.local/bin (or $FLEETBAR_BIN_DIR). It is the app's own binary: started
-# as `fleetbar` it never starts the menu bar app, and it reads the running
+# ~/.local/bin (or $FLEETBAR_BIN_DIR): the app's Contents/Helpers/fleetbar,
+# built with it and without its UI frameworks, which reads the running
 # app's snapshot over its socket. Usage: scripts/install-cli.sh [APP]
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
 app="${1:-$PWD/build/FleetBar.app}"
-binary="$app/Contents/MacOS/FleetBar"
+binary="$app/Contents/Helpers/fleetbar"
 bin="${FLEETBAR_BIN_DIR:-$HOME/.local/bin}"
 if [ ! -x "$binary" ]; then
     echo "install-cli: no $binary; run scripts/make-app.sh first" >&2
