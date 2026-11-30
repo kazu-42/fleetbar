@@ -122,7 +122,7 @@ private final class RecordingSource: AgentRoundSource {
     @Test func aRequestIsAnsweredWithItsID() async throws {
         let source = RecordingSource()
         let session = AgentSession(source: source)
-        let reply = try AgentLines.decode(AgentReply.self, from: await session.reply(to: Array("round 5 detail=1 probes=procs".utf8)))
+        let reply = try AgentLines.decode(AgentReply.self, from: #require(await session.reply(to: Array("round 5 detail=1 probes=procs".utf8))))
         #expect(reply.id == 5)
         #expect(reply.round?.hostname == "h")
         #expect(source.requests == [AgentRequest(id: 5, detail: true, probes: [.processes])])
@@ -131,7 +131,7 @@ private final class RecordingSource: AgentRoundSource {
     @Test func aBadLineReadsNothing() async throws {
         let source = RecordingSource()
         let session = AgentSession(source: source)
-        let reply = try AgentLines.decode(AgentReply.self, from: await session.reply(to: Array("sh -c 'rm -rf ~'".utf8)))
+        let reply = try AgentLines.decode(AgentReply.self, from: #require(await session.reply(to: Array("sh -c 'rm -rf ~'".utf8))))
         #expect(reply.id == nil)
         #expect(reply.round == nil)
         #expect(reply.error != nil)
@@ -141,7 +141,7 @@ private final class RecordingSource: AgentRoundSource {
     @Test func aFailedReadSaysSoForItsRound() async throws {
         let source = RecordingSource()
         source.answers = false
-        let reply = try AgentLines.decode(AgentReply.self, from: await AgentSession(source: source).reply(to: Array("round 8 detail=0 probes=-".utf8)))
+        let reply = try AgentLines.decode(AgentReply.self, from: #require(await AgentSession(source: source).reply(to: Array("round 8 detail=0 probes=-".utf8))))
         #expect(reply.id == 8)
         #expect(reply.round == nil)
         #expect(reply.error == "could not read the host's statistics")

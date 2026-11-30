@@ -1,3 +1,4 @@
+@testable import FleetBarAgentKit
 @testable import FleetBarCore
 import Foundation
 import Testing
@@ -317,6 +318,7 @@ import Testing
     "reasons" : [
 
     ],
+    "source" : "agent",
     "ssh" : "build-vm"
   },
   "candidates" : [
@@ -339,6 +341,7 @@ import Testing
       "reasons" : [
 
       ],
+      "source" : "agent",
       "ssh" : "build-vm"
     },
     {
@@ -359,7 +362,8 @@ import Testing
       "rank" : 2,
       "reasons" : [
 
-      ]
+      ],
+      "source" : "native"
     },
     {
       "ageSeconds" : 2,
@@ -380,6 +384,7 @@ import Testing
         "cores",
         "memory"
       ],
+      "source" : "machinestatus",
       "ssh" : "studio-mac"
     },
     {
@@ -401,6 +406,7 @@ import Testing
         "unreachable",
         "stale"
       ],
+      "source" : "machinestatus",
       "ssh" : "old-vm"
     }
   ],

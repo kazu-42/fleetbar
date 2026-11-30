@@ -196,7 +196,7 @@ problem, and `data.problems` lists them all. Warnings (`APP_VERSION_MISMATCH`,
 | 4 | PRECONDITION | pick: yes | pick: `NO_HOST_FITS`; doctor: `HOST_UNREACHABLE`, `HOST_STALE`, `CLI_NOT_INSTALLED`, `CLI_NOT_ON_PATH`, ... |
 | 5 | NOT_FOUND | no | `HOST_NOT_FOUND` |
 | 10 | TIMEOUT | yes | `APP_TIMEOUT` |
-| 12 | UNAVAILABLE | yes (status, pick) | `ALL_HOSTS_UNREACHABLE`, `APP_UNREACHABLE`; doctor: `APP_NOT_RUNNING`, `APP_TIMEOUT` |
+| 12 | UNAVAILABLE | yes (status, pick) | `ALL_HOSTS_UNREACHABLE`, `APP_UNREACHABLE`; on a server `MAC_NOT_CONNECTED`, `SELF_UNREADABLE`; doctor: `APP_NOT_RUNNING`, `APP_TIMEOUT`, on a server `MAC_NOT_CONNECTED` |
 
 No command has a side effect, so every exit is safe to retry as far as the
 machines go; `retryable` says whether trying again can give another answer.
@@ -279,15 +279,15 @@ Per host:
 | `release` | string? | "Ubuntu 24.04 LTS", "macOS 26.1" |
 | `reachable` | bool | its latest round answered |
 | `consecutiveFailures` | int | rounds in a row without an answer |
-| `source` | `native`, `agent`, `machinestatus`, `oneshot` | this Mac's kernel, FleetBar's agent on the server, MachineStatus's commands over ssh, or the CLI's own sampling |
-| `agent` | `{state, version?}`? | a server's agent as the app last saw it: `checking`, `inUse` (with its version), `installing`, `failed`, `unsupported` or `off` |
+| `source` | `native`, `agent`, `machinestatus`, `oneshot`, `self`, `fleet` | this Mac's kernel, FleetBar's agent on the server, MachineStatus's commands over ssh, or the CLI's own sampling; on a server, `self` (that host, read by fleetbar just now) and `fleet` (another, as the Mac last sent it) |
+| `agent` | `{state, version?, cli?, skill?, problem?}`? | a server's agent as the app last saw it: `checking`, `inUse` (with its version), `installing`, `failed`, `unsupported` or `off`; `cli` and `skill`, the versions of fleetbar and its skill FleetBar keeps on the server, `problem` why it could not |
 | `sampledAt` | ISO 8601? | when the reading below was taken |
 | `ageSeconds` | number? | `generatedAt` less `sampledAt` |
 | `stale` | bool | no reading, or one older than `maxAgeSeconds` |
 | `cpu` | `{percent, user?, system?, idle, iowait?}` | busy share of all CPUs (user, system, nice and, on Linux, I/O wait); `iowait` on Linux only |
 | `cores` | `{logical, kinds?}` | logical CPUs; `kinds` on Apple silicon: `[{kind, count}]`, fastest first (`super`, `performance`, `efficiency`) |
 | `load` | `{one, five, fifteen, perCore?}` | load averages; `perCore` is `one` over logical CPUs (above 1: work is waiting) |
-| `memory` | `{totalBytes, usedBytes, availableBytes, swapUsedBytes, swapTotalBytes, pressure?}` | `availableBytes` is Linux's MemAvailable, on a Mac total less used (cached files are given back on demand); `pressure` on macOS: `normal`, `warning`, `critical` |
+| `memory` | `{totalBytes, usedBytes?, availableBytes, swapUsedBytes, swapTotalBytes, pressure?}` | `availableBytes` is Linux's MemAvailable, on a Mac total less used (cached files are given back on demand); `pressure` on macOS: `normal`, `warning`, `critical` |
 | `disks` | `[{mount, totalBytes, freeBytes}]` | main disk first; `freeBytes` is what a user without root can use |
 | `network` | `{rxBytesPerSecond, txBytesPerSecond}` | summed over physical interfaces |
 | `gpu` | `{percent}`? | the busiest GPU, when its round read GPUs (an open popover or detail window, or an NVIDIA server) |
@@ -399,17 +399,95 @@ asked (`cores`, `memoryBytes`, `diskBytes`, `only`, `exclude`).
 `doctor`: `{healthy, app: {running, socketPath, version?}, cli: {version,
 installedPath, linked, onPath}, agentVersion, hosts: [{name, kind?,
 reachable?, stale?, ageSeconds?, source?, agent?}], problems: [{code,
-severity, message, hint?}]}`.
+severity, message, hint?}], server?}`; `server` only on a server (see
+[On a server](#on-a-server)).
 
 The JSON example is the output the tests pin (`SnapshotSchemaTests`),
 reformatted and cut to two hosts, and a test checks the two match; another
 pins `pick`'s.
 
+## On a server
+
+FleetBar keeps an ssh channel open to every server it reads with its agent
+(`fleetbar-agent stream`, see the README). With the setting
+**サーバーのエージェントにも fleetbar を使わせる** on (the default), that
+channel carries the fleet too, so `fleetbar` on the server answers for
+every host, with the same commands, envelope, exit codes and schema. The
+server never reaches the Mac and no port is opened: everything travels on
+the channel the Mac started.
+
+- **What FleetBar installs** there, on each connection's first round and
+  checked against this build's SHA-256 as the agent is:
+  `~/.local/bin/fleetbar`, a link to `fleetbar-agent` (the agent answers as
+  the CLI when it is started by that name), and the fleetbar skill in
+  `~/.agents/skills/fleetbar` (Codex reads that folder) and
+  `~/.claude/skills/fleetbar` (Claude Code). A `fleetbar` or a skill folder
+  that is not FleetBar's is left as it is. FleetBar's settings and the
+  Mac's `fleetbar doctor` show each server's versions (`agent.cli`,
+  `agent.skill`) or why they could not be installed (`agent.problem`).
+- **PATH.** Non-interactive ssh shells usually leave `~/.local/bin` off
+  PATH; there, call `~/.local/bin/fleetbar`.
+- **Where the answers come from.** The other hosts come from the line the
+  Mac sent with its latest round (`"source": "fleet"`). Their age is their
+  age when the Mac made the line, on the Mac's clock, plus the time since
+  the line arrived, on the server's, so the two clocks never meet. The
+  server itself comes from a reading fleetbar takes there and then (two of
+  the agent's rounds 0.1 s apart, `"source": "self"`), so it is right even
+  when the snapshot is old. Only what placement needs travels: no process
+  list, no address, no ssh destination, no `memory.usedBytes`; `--procs`
+  lists the server's own processes.
+- **Without the Mac.** No stream runs (FleetBar quit, the host was removed,
+  the connection dropped), or the stream has had no line for three of the
+  Mac's rounds and 15 s (asleep or away). `status`, `pick` and `hosts` then
+  answer with the server alone (or the others as the Mac last sent them,
+  stale once older than `--max-age`) and the warning `MAC_NOT_CONNECTED`,
+  whose hint says "only this host's readings are current"; `pick` still
+  works over the fresh hosts. `--refresh`, or naming another host, exits 12
+  `MAC_NOT_CONNECTED`. `doctor` exits 12 and says in `data.server` whether
+  the Mac is connected and how old its snapshot is.
+- **`--refresh`** sends FleetBar a request up the channel (at most once
+  every 5 s); FleetBar runs the hosts' rounds as for a refresh on the Mac
+  (the same limits) and answers with a new line; fleetbar waits for it up
+  to 12 s, then answers with what it has and `REFRESH_INCOMPLETE`.
+- **`doctor`** on a server reports `data.server`: its name in FleetBar,
+  whether the Mac is connected, the snapshot's age, how often a line comes,
+  and the skill version in each folder; a `fleetbar` off PATH and a missing
+  skill are warnings there.
+
+### The agent's channel
+
+On top of the round protocol (README, "The servers' agent"), protocol 2
+adds two lines:
+
+```
+fleet {"v":1,"generatedAt":"…","you":"Build VM","appVersion":"0.1.0","intervalSeconds":30,"refreshed":3,"hosts":[{"name":"This Mac","kind":"macos","reachable":true,"sampledAt":"…","cpu":{…},"cores":{…},"load":{…},"memory":{"totalBytes":…,"availableBytes":…,"swapUsedBytes":…,"swapTotalBytes":…},"disks":[…],"network":{…},"headroom":{…}},…]}
+{"event":"refresh","id":3,"hosts":["Studio Mac"]}
+```
+
+FleetBar writes the `fleet` line in the same write as a round's request,
+and on its own after a refresh the server asked for; it gets no reply
+unless the agent refuses it (one error line without an id). The agent
+reads it strictly: at most 64 KiB, version 1, at most 64 hosts with
+distinct names and 16 disks each, no host of kind `local`; a line it
+refuses leaves the last good one in place. The agent writes an `event`
+line only for fleetbar's `--refresh`; FleetBar reads it strictly too (at
+most 4 KB) and ignores anything else.
+
+### The server's socket
+
+`~/.cache/fleetbar/fleetbar.sock` (a 0700 directory, a 0600 socket, the
+peer's uid checked), served by the agent's stream from its first `fleet`
+line until the stream ends. The newest stream on a host takes the socket
+over (an older one may be left from a connection that died while the Mac
+slept), and one whose socket file is gone serves again on its next line.
+It speaks the request below and answers with
+`{"schemaVersion":1,"line":{…},"receivedSecondsAgo":12.5,"refreshed":true}`.
+
 ## The socket protocol
 
 For a client other than `fleetbar` (an MCP wrapper, say): connect to the
-socket, write one line of JSON, read one line of JSON, and the app closes
-the connection.
+socket (the app's on the Mac, the agent's on a server), write one line of
+JSON, read one line of JSON, and the other end closes the connection.
 
 ```json
 {"request":"snapshot","schemaVersion":1,"hosts":["Build VM"],"processes":false,"maxAge":120}

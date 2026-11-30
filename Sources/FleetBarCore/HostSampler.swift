@@ -11,10 +11,15 @@ public struct RoundRequest: Sendable, Equatable {
     /// The host's detail window is on screen: run the extra probes (every
     /// process with its command line, the GPU).
     public var detail: Bool
+    /// The fleet's snapshot for a server's agent (`fleet {…}`, see
+    /// FleetLine), sent with the round so fleetbar on the server answers
+    /// for every host; nil when nothing is shared with the server.
+    public var fleet: String?
 
-    public init(processes: Bool, detail: Bool = false) {
+    public init(processes: Bool, detail: Bool = false, fleet: String? = nil) {
         self.processes = processes
         self.detail = detail
+        self.fleet = fleet
     }
 }
 
@@ -27,12 +32,15 @@ public struct RoundReport: Sendable, Equatable {
     public var duration: Double
     /// Where the server's agent stood after the round; nil for This Mac.
     public var agentStatus: AgentStatus?
+    /// fleetbar for the server's own agents, once checked.
+    public var companions: AgentCompanions?
 
-    public init(result: RoundResult, started: Date, duration: Double, agentStatus: AgentStatus? = nil) {
+    public init(result: RoundResult, started: Date, duration: Double, agentStatus: AgentStatus? = nil, companions: AgentCompanions? = nil) {
         self.result = result
         self.started = started
         self.duration = duration
         self.agentStatus = agentStatus
+        self.companions = companions
     }
 }
 
@@ -42,6 +50,8 @@ public protocol HostSampler: AnyObject {
     func sample(_ request: RoundRequest) async -> RoundResult
     /// Where a server's agent stands; nil for a sampler without one.
     var agentStatus: AgentStatus? { get }
+    /// fleetbar for the server's own agents; nil until checked.
+    var companions: AgentCompanions? { get }
     /// Ends whatever the sampler keeps running between rounds (an agent's
     /// stream), once the host's loop is over.
     func shutdown() async
@@ -49,6 +59,7 @@ public protocol HostSampler: AnyObject {
 
 public extension HostSampler {
     var agentStatus: AgentStatus? { nil }
+    var companions: AgentCompanions? { nil }
     func shutdown() async {}
 }
 
@@ -147,13 +158,16 @@ public enum HostSamplers {
     /// This Mac reads its own kernel and starts no process; a server is read
     /// by its agent (`AgentHostSampler`), or by MachineStatus's monitor
     /// script over ssh while the agent cannot be used or `agents` is nil.
-    public static func make(for host: HostEntry, controlDirectory: URL?, agents: AgentBundle?) -> any HostSampler {
+    /// `link` and `events` reach the agent's stream between rounds: the
+    /// fleet line FleetBar sends after a refresh the server asked for, and
+    /// the server's own requests.
+    public static func make(for host: HostEntry, controlDirectory: URL?, agents: AgentBundle?, link: AgentLink? = nil, events: (@Sendable (AgentEvent) -> Void)? = nil) -> any HostSampler {
         guard !host.isLocal, let alias = host.ssh, let agents else {
             return make(for: host, controlDirectory: controlDirectory)
         }
         let fallback = RemoteHostSampler(runner: CommandRunner.runner(for: host, controlDirectory: controlDirectory))
         let controlPath = controlDirectory.flatMap(CommandRunner.controlPath(in:))
-        return AgentHostSampler(remote: SSHAgentRemote(alias: alias, controlPath: controlPath), bundle: agents, fallback: fallback)
+        return AgentHostSampler(remote: SSHAgentRemote(alias: alias, controlPath: controlPath), bundle: agents, fallback: fallback, link: link, events: events)
     }
 
     /// Without agents: This Mac and MachineStatus over ssh.
@@ -186,7 +200,7 @@ public func runHostLoop(
         if Task.isCancelled { break }
         let elapsed = clock.now - start
         let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
-        await deliver(RoundReport(result: result, started: started, duration: seconds, agentStatus: sampler.agentStatus))
+        await deliver(RoundReport(result: result, started: started, duration: seconds, agentStatus: sampler.agentStatus, companions: sampler.companions))
     }
     await sampler.shutdown()
 }

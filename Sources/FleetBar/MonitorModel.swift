@@ -39,6 +39,10 @@ final class MonitorModel {
     /// Servers are read by FleetBar's agent where it works (the default),
     /// or always by MachineStatus's commands.
     private(set) var agentsEnabled: Bool
+    /// The servers' agents get the fleet's snapshot with each round and
+    /// fleetbar with its skill there, so the agents on those servers can
+    /// use fleetbar too (the default).
+    private(set) var fleetSharing: Bool
 
     @ObservationIgnored private var workers: [HostWorker] = []
     @ObservationIgnored private var popoverOpen = false
@@ -60,6 +64,7 @@ final class MonitorModel {
         static let openInterval = "openInterval"
         static let closedInterval = "closedInterval"
         static let agentsEnabled = "agentsEnabled"
+        static let fleetSharing = "fleetSharing"
     }
 
     /// `controlDirectory` and `agents` replace the app's own for `--bench`,
@@ -69,6 +74,7 @@ final class MonitorModel {
         self.store = store
         self.defaults = defaults
         agentsEnabled = agents ?? (defaults.object(forKey: Keys.agentsEnabled) as? Bool ?? true)
+        fleetSharing = defaults.object(forKey: Keys.fleetSharing) as? Bool ?? true
         openInterval = RefreshPolicy.validated(
             defaults.integer(forKey: Keys.openInterval),
             choices: RefreshPolicy.openChoices,
@@ -176,6 +182,17 @@ final class MonitorModel {
         publishCards()
     }
 
+    /// Shares the fleet with the servers' agents, or stops: from the next
+    /// round on each server's agent gets the fleet's snapshot (and, on its
+    /// first such round, fleetbar and its skill), or nothing more.
+    func setFleetSharing(_ enabled: Bool) {
+        guard enabled != fleetSharing else { return }
+        fleetSharing = enabled
+        defaults.set(enabled, forKey: Keys.fleetSharing)
+        logger.info("Fleet sharing \(enabled ? "on" : "off", privacy: .public)")
+        publishCards()
+    }
+
     func setClosedInterval(_ seconds: Int) {
         guard seconds != closedInterval, RefreshPolicy.closedChoices.contains(seconds) else { return }
         closedInterval = seconds
@@ -226,7 +243,50 @@ final class MonitorModel {
     /// visible detail window runs the detail probes.
     private func kick(_ worker: HostWorker) {
         guard !stopped, pauseReasons.isEmpty, !worker.inFlight else { return }
-        worker.trigger(RoundRequest(processes: popoverOpen, detail: worker.detailVisible))
+        worker.trigger(RoundRequest(processes: popoverOpen, detail: worker.detailVisible, fleet: fleetLine(for: worker)))
+    }
+
+    // MARK: - The fleet for the servers' agents
+
+    /// The fleet's snapshot for `worker`'s server, as its agent gets it
+    /// with the round: every host's latest reading, cut to what placement
+    /// needs. nil for This Mac, without agents or with sharing off.
+    func fleetLine(for worker: HostWorker) -> String? {
+        guard fleetSharing, agentsEnabled, !worker.host.isLocal else { return nil }
+        let snapshot = snapshot(hosts: nil, processes: false, maxAge: FleetSnapshot.defaultMaxAge)
+        let line = FleetLine(
+            generatedAt: snapshot.generatedAt,
+            you: worker.host.name,
+            intervalSeconds: RefreshPolicy.interval(context(for: worker)),
+            refreshed: worker.answeredRefresh,
+            hosts: snapshot.hosts.map(FleetLine.Host.init)
+        )
+        guard let text = line.text else {
+            logger.error("The fleet line for \(worker.host.name, privacy: .public) is longer than an agent reads")
+            return nil
+        }
+        return text
+    }
+
+    /// A server's agent asks for the hosts to be read now (fleetbar there
+    /// ran with --refresh): at most once per server every few seconds, the
+    /// hosts' rounds run as for a local refresh, then the server gets the
+    /// fleet line that answers it.
+    func remoteRefresh(_ event: AgentEvent, from workerID: UUID) async {
+        guard fleetSharing, let worker = workers.first(where: { $0.id == workerID }) else { return }
+        // Asked again within a few seconds: what the last refresh read is
+        // the answer.
+        let recent = worker.lastRemoteRefresh.map { (ContinuousClock.now - $0).seconds < RefreshPlan.minimumInterval } ?? false
+        if !recent {
+            worker.lastRemoteRefresh = .now
+            logger.info("\(worker.host.name, privacy: .public) asks for a refresh")
+            _ = await refresh(hosts: event.hosts, processes: false, maxAge: 0, timeout: SnapshotRequest.defaultTimeout)
+        }
+        guard workers.contains(where: { $0 === worker }) else { return }
+        worker.answeredRefresh = event.id
+        if let line = fleetLine(for: worker), !worker.link.send(line) {
+            logger.notice("Could not answer \(worker.host.name, privacy: .public)'s refresh: its agent's stream is gone")
+        }
     }
 
     /// Arms the worker's next round, counted from the end of its last one,
@@ -385,9 +445,17 @@ final class MonitorModel {
     }
 
     private func makeWorker(for host: HostEntry) -> HostWorker {
-        HostWorker(host: host, controlDirectory: controlDirectory, agents: agentsEnabled ? agentBundle : nil) { [weak self] id, result in
-            await self?.finish(id, result)
-        }
+        HostWorker(
+            host: host,
+            controlDirectory: controlDirectory,
+            agents: agentsEnabled ? agentBundle : nil,
+            events: { [weak self] id, event in
+                Task { @MainActor in await self?.remoteRefresh(event, from: id) }
+            },
+            deliver: { [weak self] id, result in
+                await self?.finish(id, result)
+            }
+        )
     }
 
     private func setHostsError(_ message: String?) {
@@ -487,7 +555,8 @@ final class MonitorModel {
     /// socket. The listener costs nothing until a client connects.
     func serveSnapshots(at path: String = SnapshotSocket.defaultPath) {
         guard snapshotServer == nil else { return }
-        let server = SnapshotServer(path: path) { [weak self] request in
+        let logger = logger
+        let server = SnapshotServer(path: path, log: { logger.info("\($0, privacy: .public)") }) { [weak self] request in
             guard let self else { return SnapshotFailure(error: "FleetBar is quitting").line.dropLast() }
             return await self.respond(to: request)
         }
@@ -541,6 +610,11 @@ final class MonitorModel {
                     processes: processes
                 )
                 host.agent = worker.agentStatus?.snapshot
+                if fleetSharing, let companions = worker.companions {
+                    host.agent?.cli = companions.cli
+                    host.agent?.skill = companions.skill
+                    host.agent?.problem = companions.problem
+                }
                 return host
             }
         )
@@ -575,7 +649,7 @@ final class MonitorModel {
                     let rounds = worker.counts.rounds
                     worker.lastRefresh = .now
                     if processes { worker.lastProcessRefresh = .now }
-                    worker.trigger(RoundRequest(processes: popoverOpen || processes, detail: worker.detailVisible))
+                    worker.trigger(RoundRequest(processes: popoverOpen || processes, detail: worker.detailVisible, fleet: fleetLine(for: worker)))
                     waiting.append((worker, rounds))
                 }
             }

@@ -1,4 +1,8 @@
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 extension FleetCLI {
     /// Reads a command line strictly: every flag is known, every value is
@@ -127,7 +131,7 @@ extension FleetCLI {
                     if flag == "--memory" { options.requirements.memoryBytes = bytes } else { options.requirements.diskBytes = bytes }
                 case "--only", "--exclude":
                     guard let text = flags.value(flag) else { return .failure(flags.failure!) }
-                    let names = text.split(separator: ",", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+                    let names = text.split(separator: ",", omittingEmptySubsequences: false).map { FleetText.trimmed($0) }
                     guard names.allSatisfy({ !$0.isEmpty }) else {
                         return .failure(.argument("INVALID_VALUE", "\(flag) takes host names separated by commas; got \"\(text)\".", hint: "`\(tool) hosts` lists the names."))
                     }

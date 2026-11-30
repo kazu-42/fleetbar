@@ -9,16 +9,24 @@ extension LinuxSampler: AgentRoundSource {}
 
 /// Answers request lines with reply lines. Every line is checked before
 /// anything is read for it; a line that is not exactly a request gets an
-/// error reply and changes nothing.
+/// error reply and changes nothing. A `fleet` line goes to `fleet` and gets
+/// no reply unless it is refused.
 public final class AgentSession {
     private let source: any AgentRoundSource
+    private let fleet: AgentFleet?
 
-    public init(source: any AgentRoundSource) {
+    public init(source: any AgentRoundSource, fleet: AgentFleet? = nil) {
         self.source = source
+        self.fleet = fleet
     }
 
-    /// The reply line (without its newline) to one request line.
-    public func reply(to line: some Collection<UInt8>) async -> String {
+    /// The reply line (without its newline) to one request line; nil for a
+    /// `fleet` line that was taken.
+    public func reply(to line: some Collection<UInt8>) async -> String? {
+        if line.starts(with: FleetLine.prefix.utf8) {
+            guard let fleet else { return AgentLines.encode(AgentReply(id: nil, error: "this stream takes no fleet line")) }
+            return fleet.receive(line.dropFirst(FleetLine.prefix.utf8.count)).map { AgentLines.encode(AgentReply(id: nil, error: $0)) }
+        }
         let request: AgentRequest
         do {
             request = try AgentRequest.parse(line)
@@ -37,12 +45,15 @@ public final class AgentSession {
     }
 }
 
-/// Cuts the agent's input into lines. A line longer than the protocol
-/// allows is refused once and dropped up to its newline; input that ends
-/// without a newline is no request.
+/// Cuts the agent's input into lines. A request longer than the protocol
+/// allows (a `fleet` line longer than `FleetLine.maximumLength`) is
+/// refused once and dropped up to its newline; input that ends without a
+/// newline is no request.
 public struct LineSplitter {
     private var pending: [UInt8] = []
     private var discarding = false
+    private static let fleetPrefix = Array(FleetLine.prefix.utf8)
+    private static let fleetLimit = FleetLine.prefix.utf8.count + FleetLine.maximumLength
 
     public init() {}
 
@@ -59,9 +70,12 @@ public struct LineSplitter {
             } else if !discarding {
                 pending.append(byte)
                 if pending.count > AgentProtocol.maximumRequestLength {
-                    lines.append(.failure(.tooLong))
-                    pending.removeAll(keepingCapacity: true)
-                    discarding = true
+                    let fleet = pending.starts(with: Self.fleetPrefix)
+                    if !fleet || pending.count > Self.fleetLimit {
+                        lines.append(.failure(.tooLong))
+                        pending.removeAll(keepingCapacity: true)
+                        discarding = true
+                    }
                 }
             }
         }

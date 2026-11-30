@@ -65,21 +65,24 @@ public enum AgentStatus: Sendable, Equatable {
 /// `fleetbar-agent-darwin-arm64`, …).
 public final class AgentBundle: Sendable {
     public let directory: URL?
+    /// The fleetbar skill FleetBar copies into a server's skill folders.
+    public let skills: SkillBundle?
     private let checksums = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
 
-    public init(directory: URL?) {
+    public init(directory: URL?, skills: SkillBundle? = nil) {
         self.directory = directory
+        self.skills = skills
     }
 
-    /// The app's agents: in the bundle, or next to a bare binary (a build
-    /// run from .build, where scripts/build-agents.sh puts them).
+    /// The app's agents and skill: in the bundle's Resources, or next to a
+    /// bare binary (a build run from .build, where scripts/build-agents.sh
+    /// puts the agents).
     public static func app() -> AgentBundle {
-        let candidates = [
-            Bundle.main.resourceURL?.appending(path: "agents", directoryHint: .isDirectory),
-            Bundle.main.executableURL?.deletingLastPathComponent().appending(path: "agents", directoryHint: .isDirectory),
-        ]
-        let directory = candidates.compactMap(\.self).first { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) }
-        return AgentBundle(directory: directory)
+        let places = [Bundle.main.resourceURL, Bundle.main.executableURL?.deletingLastPathComponent()].compactMap(\.self)
+        let exists = { (url: URL) in FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) }
+        let directory = places.map { $0.appending(path: "agents", directoryHint: .isDirectory) }.first(where: exists)
+        let skills = places.map { $0.appending(path: "skills/fleetbar", directoryHint: .isDirectory) }.first(where: exists).flatMap(SkillBundle.load)
+        return AgentBundle(directory: directory, skills: skills)
     }
 
     /// The agent's file name for what `uname -sm` printed on a host; nil
@@ -110,6 +113,96 @@ public final class AgentBundle: Sendable {
         let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         checksums.withLock { $0[name] = digest }
         return (url, digest)
+    }
+}
+
+/// The fleetbar skill as this build carries it: its files, their SHA-256
+/// and the version its SKILL.md gives.
+public struct SkillBundle: Sendable, Equatable {
+    public struct File: Sendable, Equatable {
+        /// Relative to the skill's folder: "SKILL.md", "references/schema.md".
+        public var path: String
+        public var url: URL
+        public var sha256: String
+    }
+
+    public var version: String
+    public var files: [File]
+
+    public init(version: String, files: [File]) {
+        self.version = version
+        self.files = files
+    }
+
+    /// The skill in `directory`: SKILL.md and every file under
+    /// references/; nil without a SKILL.md that gives its version.
+    public static func load(_ directory: URL) -> SkillBundle? {
+        let skill = directory.appending(path: "SKILL.md")
+        guard let text = try? String(contentsOf: skill, encoding: .utf8), let version = SkillVersion.read(text) else { return nil }
+        var paths = ["SKILL.md"]
+        let references = directory.appending(path: "references", directoryHint: .isDirectory)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: references.path(percentEncoded: false))) ?? []
+        paths += names.filter { !$0.hasPrefix(".") }.sorted().map { "references/" + $0 }
+        var files: [File] = []
+        for path in paths {
+            let url = directory.appending(path: path)
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            files.append(File(path: path, url: url, sha256: SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()))
+        }
+        return SkillBundle(version: version, files: files)
+    }
+}
+
+/// fleetbar for a server's own agents, as FleetBar last found it there:
+/// `~/.local/bin/fleetbar` (the agent answering as the CLI) and the
+/// fleetbar skill in the folders the server's agents read.
+public struct AgentCompanions: Sendable, Equatable {
+    /// fleetbar's version there, once the link points at this agent.
+    public var cli: String?
+    /// The skill's version, when every copy there is this build's.
+    public var skill: String?
+    /// What could not be installed.
+    public var problem: String?
+
+    public init(cli: String? = nil, skill: String? = nil, problem: String? = nil) {
+        self.cli = cli
+        self.skill = skill
+        self.problem = problem
+    }
+
+    /// One line for the settings.
+    public var summary: String {
+        var parts: [String] = []
+        parts.append(cli.map { "fleetbar \($0)" } ?? "fleetbar なし")
+        parts.append(skill.map { "スキル \($0)" } ?? "スキルなし")
+        if let problem { parts.append("失敗: \(problem)") }
+        return parts.joined(separator: "・")
+    }
+}
+
+/// A server agent's stream for what FleetBar sends between rounds: the
+/// fleet line that answers a refresh the server asked for. Safe from any
+/// thread; the host's sampler attaches the stream while it is open.
+public final class AgentLink: @unchecked Sendable {
+    private let lock = NSLock()
+    private var channel: (any AgentChannel)?
+
+    public init() {}
+
+    func attach(_ channel: any AgentChannel) {
+        lock.withLock { self.channel = channel }
+    }
+
+    func detach(_ channel: any AgentChannel) {
+        lock.withLock {
+            if self.channel === channel { self.channel = nil }
+        }
+    }
+
+    /// Writes `line`; false when no stream is open.
+    public func send(_ line: String) -> Bool {
+        let channel = lock.withLock { self.channel }
+        return channel?.send(line) ?? false
     }
 }
 
@@ -170,6 +263,86 @@ public enum AgentInstaller {
         return .installed
     }
 
+    // MARK: fleetbar for the server's agents
+
+    /// What is there now: the CLI's link, skill folders that are links of
+    /// someone else's, and each skill file's SHA-256.
+    static func companionCheckScript(files: [String]) -> String {
+        #"cd "$HOME" || exit 1; sum() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d" " -f1; }; "#
+            + #"if [ -L .local/bin/fleetbar ]; then echo "link $(readlink .local/bin/fleetbar)"; elif [ -e .local/bin/fleetbar ]; then echo "link-file"; else echo "link-none"; fi; "#
+            + #"for d in \#(ServerPaths.skillFolders.joined(separator: " ")); do if [ -L "$d" ]; then echo "dir-link $d"; fi; done; "#
+            + #"for f in \#(files.joined(separator: " ")); do if [ -f "$f" ]; then echo "file $(sum "$f") $f"; else echo "file - $f"; fi; done; exit 0"#
+    }
+
+    /// ~/.local/bin/fleetbar → fleetbar-agent, only where nothing is.
+    static let linkScript = #"cd "$HOME/.local/bin" && [ ! -e fleetbar ] && [ ! -L fleetbar ] && ln -s fleetbar-agent fleetbar"#
+
+    /// A skill file arrives under a temporary name in its folder.
+    static func skillUploadScript(_ destination: String) -> String {
+        let directory = (destination as NSString).deletingLastPathComponent
+        let name = (destination as NSString).lastPathComponent
+        return #"umask 077; mkdir -p "$HOME/\#(directory)" && cat > "$HOME/\#(directory)/.\#(name).partial""#
+    }
+
+    /// …and replaces the old one only when its SHA-256 is this build's.
+    static func skillActivateScript(_ destination: String, sha256: String) -> String {
+        let directory = (destination as NSString).deletingLastPathComponent
+        let name = (destination as NSString).lastPathComponent
+        return #"sum() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d" " -f1; }; "#
+            + #"f="$HOME/\#(directory)/.\#(name).partial"; if [ "$(sum "$f")" = "\#(sha256)" ]; then mv -f "$f" "$HOME/\#(destination)"; else rm -f "$f"; exit 1; fi"#
+    }
+
+    /// Links ~/.local/bin/fleetbar to the agent and copies the fleetbar
+    /// skill into the folders the server's agents read, each file checked
+    /// against this build's SHA-256, and touches nothing else: a fleetbar
+    /// or a skill folder that is not FleetBar's is left as it is.
+    public static func installCompanions(on remote: any AgentRemote, skills: SkillBundle?) async -> AgentCompanions {
+        let files = skills?.files ?? []
+        let destinations = ServerPaths.skillFolders.flatMap { folder in files.map { (folder: folder, file: $0) } }
+        let check = await remote.run(companionCheckScript(files: destinations.map { "\($0.folder)/\($0.file.path)" }), input: nil)
+        guard check.status == 0 else { return AgentCompanions(problem: "確認できません" + detail(check)) }
+        var link = "link-none"
+        var linkedFolders: Set<String> = []
+        var hashes: [String: String] = [:]
+        for line in check.output.split(whereSeparator: \.isNewline) {
+            let fields = line.split(separator: " ", maxSplits: 2).map(String.init)
+            switch fields.first {
+            case "link" where fields.count >= 2: link = fields[1]
+            case "link-file", "link-none": link = fields[0]
+            case "dir-link" where fields.count == 2: linkedFolders.insert(fields[1])
+            case "file" where fields.count == 3: hashes[fields[2]] = fields[1]
+            default: break
+            }
+        }
+        var problems: [String] = []
+        var cli: String?
+        // Ours: the link to the agent next to it (relative, or by its full
+        // path).
+        if link == "fleetbar-agent" || link == "./fleetbar-agent" || link.hasSuffix("/.local/bin/fleetbar-agent") {
+            cli = AgentProtocol.version
+        } else if link == "link-none" {
+            if await remote.run(linkScript, input: nil).status == 0 {
+                cli = AgentProtocol.version
+            } else {
+                problems.append("~/.local/bin/fleetbar を作れません")
+            }
+        } else {
+            problems.append("~/.local/bin/fleetbar は FleetBar のものではないので触れません")
+        }
+        var skillInstalled = skills != nil
+        for (folder, file) in destinations where !linkedFolders.contains(folder) {
+            let destination = "\(folder)/\(file.path)"
+            guard hashes[destination] != file.sha256 else { continue }
+            let upload = await remote.run(skillUploadScript(destination), input: file.url)
+            let activated = upload.status == 0 ? await remote.run(skillActivateScript(destination, sha256: file.sha256), input: nil) : upload
+            if activated.status != 0 {
+                skillInstalled = false
+                problems.append("~/\(destination) を置けません" + detail(activated))
+            }
+        }
+        return AgentCompanions(cli: cli, skill: skillInstalled ? skills?.version : nil, problem: problems.first)
+    }
+
     /// ": <first line of standard error>", or nothing.
     static func detail(_ result: ProcessResult) -> String {
         let line = result.errorOutput.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
@@ -207,23 +380,33 @@ public final class AgentHostSampler: HostSampler {
     private let fallback: any HostSampler
     private let clock: @Sendable () -> Double
     private let enabled: Bool
+    private let link: AgentLink?
+    private let events: (@Sendable (AgentEvent) -> Void)?
     private var channel: (any AgentChannel)?
     private var nextID = 1
     private var retryAt: Double = 0
     private var failures = 0
+    /// The stream's companions were checked: once per connection, on its
+    /// first round that shares the fleet.
+    private var companionsChecked = false
     public private(set) var status: AgentStatus
+    public private(set) var companions: AgentCompanions?
 
     public init(
         remote: any AgentRemote,
         bundle: AgentBundle,
         fallback: any HostSampler,
         enabled: Bool = true,
+        link: AgentLink? = nil,
+        events: (@Sendable (AgentEvent) -> Void)? = nil,
         clock: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime }
     ) {
         self.remote = remote
         self.bundle = bundle
         self.fallback = fallback
         self.enabled = enabled
+        self.link = link
+        self.events = events
         self.clock = clock
         status = enabled ? .checking : .off
     }
@@ -236,6 +419,9 @@ public final class AgentHostSampler: HostSampler {
             switch await connect() {
             case let .connected(channel, version):
                 self.channel = channel
+                channel.setEventHandler(events)
+                link?.attach(channel)
+                companionsChecked = false
                 status = .inUse(version: version)
                 failures = 0
             case .unreachable:
@@ -245,15 +431,19 @@ public final class AgentHostSampler: HostSampler {
             }
         }
         if let channel {
+            if request.fleet != nil, !companionsChecked {
+                companionsChecked = true
+                companions = await AgentInstaller.installCompanions(on: remote, skills: bundle.skills)
+            }
             switch await exchange(request, on: channel) {
             case let .round(round):
                 return round.baseline ? .baseline : .reading(HostReading(agent: round, date: Date()))
             case .unreachable:
-                self.channel = nil
+                drop(channel)
                 _ = await channel.close()
                 return .empty
             case let .failed(reason):
-                self.channel = nil
+                drop(channel)
                 let end = await channel.close()
                 Self.logger.error("Agent failed: \(reason, privacy: .public); exit \(end.status.map(String.init) ?? "-", privacy: .public)")
                 giveUp(.failed(reason), retryAfter: nil)
@@ -264,10 +454,17 @@ public final class AgentHostSampler: HostSampler {
 
     public func shutdown() async {
         if let channel {
-            self.channel = nil
+            drop(channel)
             _ = await channel.close()
         }
         await fallback.shutdown()
+    }
+
+    /// The stream is no longer this sampler's: nothing more reaches it.
+    private func drop(_ channel: any AgentChannel) {
+        self.channel = nil
+        channel.setEventHandler(nil)
+        link?.detach(channel)
     }
 
     private func giveUp(_ status: AgentStatus, retryAfter: Double?) {
@@ -383,7 +580,10 @@ public final class AgentHostSampler: HostSampler {
     private func exchange(_ request: RoundRequest, on channel: any AgentChannel) async -> Exchange {
         let id = nextID
         nextID = nextID >= AgentRequest.maximumID ? 1 : nextID + 1
-        let line = AgentRequest(id: id, detail: request.detail, probes: Self.probes(for: request)).line
+        let round = AgentRequest(id: id, detail: request.detail, probes: Self.probes(for: request)).line
+        // The fleet's snapshot goes in the same write: it gets no reply, so
+        // the round still costs one line each way.
+        let line = request.fleet.map { $0 + "\n" + round } ?? round
         guard channel.send(line) else {
             return await ended(channel)
         }

@@ -104,6 +104,24 @@ struct AgentSettings: View {
                 .truncationMode(.tail)
                 .help(card.agentStatus.map(AgentPath.help) ?? "")
             }
+            Toggle("サーバーのエージェントにも fleetbar を使わせる", isOn: Binding(get: { model.fleetSharing }, set: { model.setFleetSharing($0) }))
+                .toggleStyle(.checkbox)
+                .disabled(!model.agentsEnabled)
+                .help("ラウンドごとに全ホストの読み取り（配置の判断に要る値だけ。プロセス一覧と IP アドレスは送りません）を各サーバーのエージェントに渡し、サーバーの ~/.local/bin/fleetbar とスキル（~/.agents/skills と ~/.claude/skills の fleetbar）をチェックサムを確かめて置きます。サーバー上のエージェント（Codex、Claude）が fleetbar でどこに作業を回すか決められます。新しいポートは開きません。")
+            if model.fleetSharing, model.agentsEnabled {
+                ForEach(model.cards.filter { !$0.host.isLocal }) { card in
+                    HStack(spacing: 6) {
+                        Text(card.host.name)
+                            .foregroundStyle(.secondary)
+                        Text(card.companions?.summary ?? (card.agentStatus?.isInUse == true ? "確認中" : "—"))
+                            .foregroundStyle(card.companions?.problem != nil ? Color(nsColor: .systemOrange) : .primary)
+                    }
+                    .font(.caption)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(card.companions?.problem ?? "fleetbar（エージェントへのリンク）とスキルの版")
+                }
+            }
         }
     }
 }

@@ -1,3 +1,4 @@
+@testable import FleetBarAgentKit
 @testable import FleetBarCore
 import Foundation
 import Testing
@@ -56,9 +57,9 @@ import Testing
         // Load reaching 0.9 per core, under a tenth of memory available, or
         // memory pressure makes a host busy.
         #expect(FleetSnapshot.Headroom.isBusy(loadPerCore: 0.9, availableBytes: 50, totalBytes: 100, pressure: nil))
-        #expect(!FleetSnapshot.Headroom.isBusy(loadPerCore: 0.89, availableBytes: 50, totalBytes: 100, pressure: .normal))
+        #expect(!FleetSnapshot.Headroom.isBusy(loadPerCore: 0.89, availableBytes: 50, totalBytes: 100, pressure: "normal"))
         #expect(FleetSnapshot.Headroom.isBusy(loadPerCore: 0.1, availableBytes: 9, totalBytes: 100, pressure: nil))
-        #expect(FleetSnapshot.Headroom.isBusy(loadPerCore: 0.1, availableBytes: 50, totalBytes: 100, pressure: .warning))
+        #expect(FleetSnapshot.Headroom.isBusy(loadPerCore: 0.1, availableBytes: 50, totalBytes: 100, pressure: "warning"))
         #expect(!FleetSnapshot.Headroom.isBusy(loadPerCore: nil, availableBytes: 50, totalBytes: 100, pressure: nil))
     }
 

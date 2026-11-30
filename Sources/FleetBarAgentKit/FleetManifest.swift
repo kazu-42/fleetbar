@@ -1,4 +1,8 @@
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 // fleetbar's self-description: `--help` for a person or an agent reading
 // prose, `--schema` for one that parses. Both come from the declarations
@@ -100,7 +104,7 @@ enum FleetManifest {
                     argument,
                     entry(.notFound, "A --host names no host.", codes: ["HOST_NOT_FOUND"]),
                     entry(.timeout, "The app did not answer in time.", retryable: true, codes: ["APP_TIMEOUT"]),
-                    entry(.unavailable, "No host answered, or the app's socket could not be reached.", retryable: true, codes: ["ALL_HOSTS_UNREACHABLE", "APP_UNREACHABLE"]),
+                    entry(.unavailable, "No host answered, or the app's socket could not be reached; on a server, the owner's Mac is not connected for --refresh or a host other than this one.", retryable: true, codes: ["ALL_HOSTS_UNREACHABLE", "APP_UNREACHABLE", "MAC_NOT_CONNECTED", "SELF_UNREADABLE"]),
                 ]),
                 outputSchema: FleetSchemas.snapshot,
                 examples: ["fleetbar status", "fleetbar status --json --host build-vm --refresh", "fleetbar status --procs --host \"Build VM\""]
@@ -126,7 +130,7 @@ enum FleetManifest {
                     entry(.precondition, "No host fits now; data.candidates says why. The hosts' state changes, so trying again later may succeed.", retryable: true, codes: ["NO_HOST_FITS"]),
                     entry(.notFound, "An --only or --exclude names no host.", codes: ["HOST_NOT_FOUND"]),
                     entry(.timeout, "The app did not answer in time.", retryable: true, codes: ["APP_TIMEOUT"]),
-                    entry(.unavailable, "No host to choose from answered, or the app's socket could not be reached.", retryable: true, codes: ["ALL_HOSTS_UNREACHABLE", "APP_UNREACHABLE"]),
+                    entry(.unavailable, "No host to choose from answered, or the app's socket could not be reached; on a server, the owner's Mac is not connected for --refresh or --only another host.", retryable: true, codes: ["ALL_HOSTS_UNREACHABLE", "APP_UNREACHABLE", "MAC_NOT_CONNECTED", "SELF_UNREADABLE"]),
                 ]),
                 outputSchema: FleetSchemas.pick,
                 examples: ["fleetbar pick --cores 4 --memory 8G --json", "fleetbar pick --disk 20G --exclude \"This Mac\"", "fleetbar pick --only build-vm,studio-mac --refresh"]
@@ -155,7 +159,7 @@ enum FleetManifest {
                     entry(.success, "Healthy."),
                     argument,
                     entry(.precondition, "Something is missing or a host is not answering; data.problems lists each with a hint.", codes: ["CLI_NOT_INSTALLED", "CLI_NOT_ON_PATH", "HOST_UNREACHABLE", "HOST_STALE", "HOSTS_FILE_UNREADABLE", "APP_ANSWER_UNREADABLE"]),
-                    entry(.unavailable, "The app is not running or not answering; start it first.", codes: ["APP_NOT_RUNNING", "APP_TIMEOUT", "APP_UNREACHABLE"]),
+                    entry(.unavailable, "The app is not running or not answering (on a server: the owner's Mac is not connected); start it first.", codes: ["APP_NOT_RUNNING", "APP_TIMEOUT", "APP_UNREACHABLE", "MAC_NOT_CONNECTED"]),
                 ]),
                 outputSchema: FleetSchemas.doctor,
                 examples: ["fleetbar doctor", "fleetbar doctor --json"]
@@ -203,12 +207,12 @@ enum FleetHelp {
             text += "\nFlags:\n"
             let width = entry.parameters.map { flagLabel($0).count }.max() ?? 0
             for parameter in entry.parameters {
-                text += "  " + flagLabel(parameter).padding(toLength: width + 2, withPad: " ", startingAt: 0) + parameter.description + "\n"
+                text += "  " + FleetText.padded(flagLabel(parameter), to: width + 2) + parameter.description + "\n"
             }
         }
         text += "\nExit codes:\n"
         for (code, exit) in entry.exitCodes.sorted(by: { Int($0.key)! < Int($1.key)! }) {
-            text += "  \(code.padding(toLength: 3, withPad: " ", startingAt: 0))\(exit.name): \(exit.description)\(exit.retryable ? " (retryable)" : "")\n"
+            text += "  \(FleetText.padded(code, to: 3))\(exit.name): \(exit.description)\(exit.retryable ? " (retryable)" : "")\n"
         }
         text += "\nExamples:\n" + entry.examples.map { "  \($0)\n" }.joined()
         return text
@@ -225,8 +229,10 @@ enum FleetHelp {
 
     static var root: String {
         """
-        fleetbar \(FleetBarVersion.current): where to run work. This Mac and the hosts it reaches over SSH,
-        as the FleetBar app reads them. Read-only: no auth, no write path.
+        fleetbar \(FleetBarVersion.current): where to run work. The owner's Mac and the hosts it reaches over
+        SSH, as the FleetBar app reads them. On one of those servers fleetbar answers from what the
+        Mac last sent (source fleet) and reads its own host itself (source self).
+        Read-only: no auth, no write path.
 
         Usage: fleetbar <command> [flags]      JSON when stdout is not a terminal
 
@@ -240,7 +246,7 @@ enum FleetHelp {
         `fleetbar <command> --help` shows a command's flags.
 
         Exit codes: 0 ok, 1 error, 2 bad arguments (nothing ran), 4 no host fits or setup
-        missing (retry later), 5 unknown host, 10 timeout, 12 app or hosts unavailable.
+        missing (retry later), 5 unknown host, 10 timeout, 12 app, Mac or hosts unavailable.
 
         Examples:
           fleetbar doctor
@@ -308,11 +314,14 @@ enum FleetSchemas {
 
     static let date = JSONValue.object(["type": .string("string"), "format": .string("date-time")])
     static let kind = values(["local", "linux", "macos"])
-    static let source = values(["native", "agent", "machinestatus", "oneshot"])
+    static let source = values(["native", "agent", "machinestatus", "oneshot", "self", "fleet"])
 
     static let agent = object([
         "state": values(["checking", "inUse", "installing", "failed", "unsupported", "off"]),
         "version": type("string"),
+        "cli": type("string", "fleetbar's version on the server, for its own agents."),
+        "skill": type("string", "The fleetbar skill's version in the server's skill folders."),
+        "problem": type("string", "Why fleetbar or its skill could not be installed there."),
     ], required: ["state"], description: "A server's FleetBar agent.")
 
     static let headroom = object([
@@ -344,10 +353,10 @@ enum FleetSchemas {
             "one": type("number"), "five": type("number"), "fifteen": type("number"), "perCore": type("number"),
         ], required: ["one", "five", "fifteen"]),
         "memory": object([
-            "totalBytes": type("integer"), "usedBytes": type("integer"), "availableBytes": type("integer"),
-            "swapUsedBytes": type("integer"), "swapTotalBytes": type("integer"),
+            "totalBytes": type("integer"), "usedBytes": type("integer", "Absent for a host whose reading came from the owner's Mac to a server (source fleet)."),
+            "availableBytes": type("integer"), "swapUsedBytes": type("integer"), "swapTotalBytes": type("integer"),
             "pressure": values(["normal", "warning", "critical"]),
-        ], required: ["totalBytes", "usedBytes", "availableBytes", "swapUsedBytes", "swapTotalBytes"]),
+        ], required: ["totalBytes", "availableBytes", "swapUsedBytes", "swapTotalBytes"]),
         "disks": array(object(["mount": type("string"), "totalBytes": type("integer"), "freeBytes": type("integer")], required: ["mount", "totalBytes", "freeBytes"])),
         "network": object(["rxBytesPerSecond": type("integer"), "txBytesPerSecond": type("integer")], required: ["rxBytesPerSecond", "txBytesPerSecond"]),
         "gpu": object(["percent": type("number")], required: ["percent"]),
@@ -363,7 +372,7 @@ enum FleetSchemas {
     static let snapshot = object([
         "schemaVersion": type("integer"),
         "generatedAt": date,
-        "appRunning": type("boolean", "False: fleetbar sampled every host once itself (source oneshot)."),
+        "appRunning": type("boolean", "False: fleetbar sampled every host once itself (source oneshot); on a server, the owner's Mac is not connected."),
         "maxAgeSeconds": type("number"),
         "appVersion": type("string"),
         "hosts": array(host),
@@ -383,6 +392,7 @@ enum FleetSchemas {
         "maxDiskFreeBytes": type("integer"),
         "maxDiskMount": type("string"),
         "ageSeconds": type("number"),
+        "source": source,
     ], required: ["name", "considered", "fits", "reasons"])
 
     static let pick = object([
@@ -421,6 +431,13 @@ enum FleetSchemas {
         "problems": array(object([
             "code": type("string"), "severity": values(["error", "warning"]), "message": type("string"), "hint": type("string"),
         ], required: ["code", "severity", "message"])),
+        "server": object([
+            "name": type("string", "This host's name in FleetBar, or its hostname while the Mac is not connected."),
+            "connected": type("boolean", "The owner's Mac has this host's agent running and is sending the fleet's snapshot."),
+            "snapshotAgeSeconds": type("number"),
+            "intervalSeconds": type("number"),
+            "skills": array(object(["path": type("string"), "version": type("string")], required: ["path"])),
+        ], required: ["name", "connected", "skills"], description: "On a server only."),
     ], required: ["healthy", "app", "cli", "agentVersion", "hosts", "problems"])
 
     static let envelope = object([
@@ -437,7 +454,7 @@ enum FleetSchemas {
                 "phase": values(["validation"]),
             ], required: ["code", "message", "retryable"]),
         ])]),
-        "warnings": array(object(["code": type("string"), "message": type("string")], required: ["code", "message"])),
+        "warnings": array(object(["code": type("string"), "message": type("string"), "hint": type("string")], required: ["code", "message"])),
         "meta": object([
             "tool": type("string"), "version": type("string"), "schemaVersion": type("integer"),
             "command": type("string"), "exitCode": type("integer"), "durationMs": type("integer"),

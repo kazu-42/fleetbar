@@ -5,7 +5,10 @@
 //
 // The agent prints one hello line, then answers each request line FleetBar
 // writes with one reply line, and exits at the end of its input, so it lives
-// exactly as long as the channel. It has no timer of its own: FleetBar asks
+// exactly as long as the channel. Since protocol 2 FleetBar also writes the
+// fleet's snapshot before a round (`fleet {…}`, see FleetLine), which gets
+// no reply unless it is refused, and the agent may write an event line of
+// its own (`{"event":"refresh",…}`) when fleetbar on its host asks for one. It has no timer of its own: FleetBar asks
 // for every round, and its pacing (the open and closed intervals, Low Power
 // Mode, the back-off of a host that does not answer, a Mac asleep) stays the
 // only one. A request is a fixed line of a few tokens; the agent runs no
@@ -21,10 +24,10 @@ import Foundation
 public enum AgentProtocol {
     /// The agent's version. FleetBar installs its own copy of the agent on a
     /// host whose agent reports another one, so the two always match.
-    public static let version = "1.0.0"
+    public static let version = "1.1.0"
     /// Changes with the meaning of a line, so a FleetBar and an agent that
     /// do not share it never read each other's.
-    public static let protocolVersion = 1
+    public static let protocolVersion = 2
     /// The longest request line read, newline excluded.
     public static let maximumRequestLength = 128
     /// The agent's file, relative to the home directory.

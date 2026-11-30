@@ -2,11 +2,16 @@
 // its SSH connection. It opens no port, needs no root, installs no service
 // and lives exactly as long as the channel that started it.
 //
-//     fleetbar-agent stream       the line protocol (see AgentProtocol)
+//     fleetbar-agent stream       the line protocol (see AgentProtocol); with
+//                                 the fleet's snapshot from FleetBar it also
+//                                 serves fleetbar on this host on a socket
+//                                 only this user can reach
 //     fleetbar-agent version      the hello line, then exit
 //     fleetbar-agent sshd-usage   the CPU time of the sshd process serving
 //                                 this connection, its reaped children
 //                                 included (for FleetBar's --bench)
+//     fleetbar …                  started by that name (~/.local/bin/fleetbar
+//                                 links here): the fleetbar CLI, as on the Mac
 
 import FleetBarAgentKit
 #if canImport(Glibc)
@@ -20,12 +25,20 @@ import Darwin
 import FleetBarCore
 #endif
 
+/// The stream's replies and its events come from different threads; one
+/// line at a time reaches standard output.
+let outputLock = Locked(())
+
 /// Writes a line to standard output (or, with `descriptor` 2, standard
 /// error); false when the channel is gone. Glibc's `stderr` is a global
 /// Swift 6 will not read, so errors go to the descriptor too.
 func writeLine(_ text: String, to descriptor: Int32 = 1) -> Bool {
-    var bytes = Array(text.utf8)
-    bytes.append(UInt8(ascii: "\n"))
+    outputLock.withLock { _ in writeAll(text + "\n", to: descriptor) }
+}
+
+/// Writes all of `text`; false when the descriptor is gone.
+func writeAll(_ text: String, to descriptor: Int32) -> Bool {
+    let bytes = Array(text.utf8)
     var offset = 0
     while offset < bytes.count {
         let written = bytes.withUnsafeBytes { write(descriptor, $0.baseAddress! + offset, $0.count - offset) }
@@ -38,17 +51,8 @@ func writeLine(_ text: String, to descriptor: Int32 = 1) -> Bool {
     return true
 }
 
-func machine() -> (kernel: String, arch: String) {
-    var name = utsname()
-    guard uname(&name) == 0 else { return ("unknown", "unknown") }
-    func text<T>(_ field: inout T) -> String {
-        withUnsafePointer(to: &field) { String(cString: UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self)) }
-    }
-    return (text(&name.sysname), text(&name.machine))
-}
-
 func hello() -> String {
-    let (kernel, arch) = machine()
+    let (kernel, arch) = FleetSystem.machine
     return AgentLines.encode(AgentHello(kernel: kernel, arch: arch))
 }
 
@@ -64,7 +68,9 @@ func stream() async -> Int32 {
     // A closed channel ends the session through a failed write, not a signal.
     signal(SIGPIPE, SIG_IGN)
     guard writeLine(hello()) else { return 0 }
-    let session = AgentSession(source: makeSource())
+    let fleet = AgentFleet(emit: { writeLine($0) }, log: { _ = writeLine($0, to: 2) })
+    defer { fleet.stop() }
+    let session = AgentSession(source: makeSource(), fleet: fleet)
     var splitter = LineSplitter()
     var buffer = [UInt8](repeating: 0, count: 4096)
     while true {
@@ -77,6 +83,7 @@ func stream() async -> Int32 {
             case let .success(bytes): await session.reply(to: bytes)
             case let .failure(error): AgentSession.refusal(error)
             }
+            guard let reply else { continue }
             guard writeLine(reply) else { return 0 }
         }
     }
@@ -146,6 +153,24 @@ func sshdUsage() -> String? {
     }
     return nil
     #endif
+}
+
+/// The fleetbar CLI on this host: the stream's snapshot for the other
+/// hosts, a reading of its own for this one.
+func cli(_ arguments: [String]) async -> Int32 {
+    signal(SIGPIPE, SIG_IGN)
+    let backend = ServerBackend { processes in
+        await FleetReading.current(from: makeSource(), processes: processes)
+    }
+    let output = await FleetCLI.run(arguments, backend: backend)
+    if !output.stdout.isEmpty { _ = writeAll(output.stdout, to: 1) }
+    if !output.stderr.isEmpty { _ = writeAll(output.stderr, to: 2) }
+    return output.status
+}
+
+let invokedAs = CommandLine.arguments.first.map { $0.split(separator: "/").last.map(String.init) ?? $0 } ?? ""
+if invokedAs == "fleetbar" {
+    exit(await cli(Array(CommandLine.arguments.dropFirst())))
 }
 
 let arguments = CommandLine.arguments.dropFirst()

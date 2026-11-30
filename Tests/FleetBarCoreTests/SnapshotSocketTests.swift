@@ -1,4 +1,5 @@
 import Darwin
+@testable import FleetBarAgentKit
 @testable import FleetBarCore
 import Foundation
 import os

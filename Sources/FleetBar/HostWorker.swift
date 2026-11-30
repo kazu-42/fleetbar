@@ -20,6 +20,8 @@ struct HostCard: Identifiable, Equatable {
     var lastAttempt: Date?
     /// A server's agent; nil for This Mac.
     var agentStatus: AgentStatus?
+    /// fleetbar for the server's own agents; nil until checked.
+    var companions: AgentCompanions?
 
     var id: String { host.name }
 }
@@ -82,6 +84,15 @@ final class HostWorker {
     private(set) var lastAttempt: Date?
     private(set) var lastRoundTrip: Double?
     private(set) var agentStatus: AgentStatus?
+    /// fleetbar for the server's own agents, once its sampler checked it.
+    private(set) var companions: AgentCompanions?
+    /// The server agent's stream, for the fleet line that answers its
+    /// refresh between rounds.
+    let link: AgentLink
+    /// When the server last had a refresh of its own run, and the latest
+    /// of its refresh events a fleet line answered.
+    var lastRemoteRefresh: ContinuousClock.Instant?
+    var answeredRefresh: Int?
     /// Rounds finished, readings among them and empty ones, for `--bench`.
     private(set) var counts = RoundCounts()
 
@@ -93,10 +104,17 @@ final class HostWorker {
 
     var detailVisible: Bool { !visibleDetailWindows.isEmpty }
 
-    init(host: HostEntry, controlDirectory: URL?, agents: AgentBundle?, deliver: @escaping @Sendable (UUID, RoundReport) async -> Void) {
+    init(host: HostEntry, controlDirectory: URL?, agents: AgentBundle?, events: (@Sendable (UUID, AgentEvent) -> Void)? = nil, deliver: @escaping @Sendable (UUID, RoundReport) async -> Void) {
         let id = UUID()
         self.id = id
         self.host = host
+        let link = AgentLink()
+        self.link = link
+        var forward: (@Sendable (AgentEvent) -> Void)?
+        if let events {
+            forward = { @Sendable event in events(id, event) }
+        }
+        let forwardEvents = forward
         agentStatus = host.isLocal ? nil : (agents == nil ? .off : .checking)
         // One pending trigger is enough: a trigger that arrives while a
         // round runs must not queue a second round behind it.
@@ -104,7 +122,7 @@ final class HostWorker {
         triggers = continuation
         loop = Task.detached(priority: .utility) {
             await runHostLoop(
-                sampler: { HostSamplers.make(for: host, controlDirectory: controlDirectory, agents: agents) },
+                sampler: { HostSamplers.make(for: host, controlDirectory: controlDirectory, agents: agents, link: link, events: forwardEvents) },
                 triggers: stream
             ) { report in
                 await deliver(id, report)
@@ -144,6 +162,7 @@ final class HostWorker {
         lastAttempt = Date()
         lastRoundTrip = report.duration
         if let status = report.agentStatus { agentStatus = status }
+        if let companions = report.companions { self.companions = companions }
         previousOutcome = lastOutcome
         lastOutcome = report.result.outcome
         counts.rounds += 1
@@ -177,7 +196,8 @@ final class HostWorker {
             answered: history.samples.suffix(Self.connectivityLength).map(\.answered),
             consecutiveFailures: consecutiveFailures,
             lastAttempt: lastAttempt,
-            agentStatus: agentStatus
+            agentStatus: agentStatus,
+            companions: companions
         )
     }
 

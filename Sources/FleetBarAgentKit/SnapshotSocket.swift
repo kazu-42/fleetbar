@@ -1,18 +1,29 @@
-import Darwin
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
 import Foundation
-import os
+#endif
+import Dispatch
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#elseif canImport(Darwin)
+import Darwin
+#endif
 
-// The running app's snapshot socket: a Unix domain socket only its user can
-// reach (a 0700 directory, a 0600 socket, and the peer's uid checked on
-// every connection). A client writes one line of JSON, a request, and reads
-// one line of JSON, the snapshot or an error, and the app closes the
-// connection. A request returns what the app already holds and starts no
-// sampling; only `refresh` runs a round now, for hosts whose reading is
-// older than asked, at most once every few seconds per host. While nobody
-// connects the socket costs nothing: its listener is a dispatch source that
-// fires only for a connection.
+// A snapshot socket: a Unix domain socket only its user can reach (a 0700
+// directory, a 0600 socket, and the peer's uid checked on every
+// connection). A client writes one line of JSON, a request, and reads one
+// line of JSON, the answer or an error, and the server closes the
+// connection. On the Mac the app answers with the snapshot it holds; on a
+// server the agent's stream answers with what the Mac last sent it. A
+// request returns what is already held and starts no sampling; only
+// `refresh` asks for a round now, at most once every few seconds per host.
+// While nobody connects the socket costs nothing: its listener is a
+// dispatch source that fires only for a connection.
 
-/// One request to the snapshot socket.
+/// One request to a snapshot socket.
 public struct SnapshotRequest: Codable, Sendable, Equatable {
     public enum Kind: String, Codable, Sendable {
         /// The snapshot the app holds.
@@ -97,7 +108,7 @@ public enum SnapshotRequestError: Error, Equatable, Sendable {
     }
 }
 
-/// The app's answer when it cannot give a snapshot.
+/// The answer when there is no snapshot to give.
 public struct SnapshotFailure: Codable, Sendable, Equatable {
     public var schemaVersion: Int
     public var error: String
@@ -112,29 +123,26 @@ public struct SnapshotFailure: Codable, Sendable, Equatable {
     }
 }
 
+/// The socket calls, under the same names on a Mac and on Linux.
 public enum SnapshotSocket {
-    /// `~/Library/Application Support/FleetBar/fleetbar.sock`, next to
-    /// hosts.json; the user's temporary directory when that path is too
-    /// long for a socket (103 bytes).
-    public static var defaultPath: String {
-        let directory = HostStore.defaultURL.deletingLastPathComponent().path(percentEncoded: false)
-        let path = (directory.hasSuffix("/") ? directory : directory + "/") + "fleetbar.sock"
-        if path.utf8.count <= maximumPathLength { return path }
-        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
-        let length = confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count)
-        let temporary = length > 0 ? buffer.withUnsafeBufferPointer { String(cString: $0.baseAddress!) } : NSTemporaryDirectory()
-        return (temporary.hasSuffix("/") ? temporary : temporary + "/") + "fleetbar.sock"
-    }
+    /// sun_path's size less its terminating NUL: 103 bytes on a Mac, 107
+    /// on Linux.
+    public static let maximumPathLength = MemoryLayout.size(ofValue: sockaddr_un().sun_path) - 1
 
-    /// sun_path holds 104 bytes with its terminating NUL.
-    static let maximumPathLength = 103
+    #if canImport(Glibc)
+    static let streamType = Int32(SOCK_STREAM.rawValue)
+    #else
+    static let streamType = SOCK_STREAM
+    #endif
 
-    static func address(_ path: String) -> sockaddr_un? {
+    public static func address(_ path: String) -> sockaddr_un? {
         let bytes = Array(path.utf8)
         guard !bytes.isEmpty, bytes.count <= maximumPathLength else { return nil }
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
+        #if canImport(Darwin)
         address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        #endif
         withUnsafeMutableBytes(of: &address.sun_path) { raw in
             raw.copyBytes(from: bytes)
             raw[bytes.count] = 0
@@ -142,32 +150,65 @@ public enum SnapshotSocket {
         return address
     }
 
-    static func connect(_ descriptor: Int32, to address: sockaddr_un) -> Int32 {
+    public static func makeSocket() -> Int32 {
+        socket(AF_UNIX, streamType, 0)
+    }
+
+    public static func connect(_ descriptor: Int32, to address: sockaddr_un) -> Int32 {
         var address = address
         return withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                #if canImport(Glibc)
+                Glibc.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                #elseif canImport(Musl)
+                Musl.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                #else
                 Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                #endif
             }
         }
     }
 
-    static func setTimeout(_ descriptor: Int32, _ seconds: Double) {
-        var time = timeval(tv_sec: Int(seconds), tv_usec: Int32((seconds - Double(Int(seconds))) * 1_000_000))
+    public static func setTimeout(_ descriptor: Int32, _ seconds: Double) {
+        var time = timeval()
+        time.tv_sec = .init(Int(seconds))
+        time.tv_usec = .init((seconds - Double(Int(seconds))) * 1_000_000)
         setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &time, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(descriptor, SOL_SOCKET, SO_SNDTIMEO, &time, socklen_t(MemoryLayout<timeval>.size))
     }
 
-    static func noSignalOnClosedPeer(_ descriptor: Int32) {
+    /// A write to a peer that went away fails instead of raising SIGPIPE
+    /// (on Linux each write asks for that itself).
+    public static func noSignalOnClosedPeer(_ descriptor: Int32) {
+        #if canImport(Darwin)
         var on: Int32 = 1
         setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        #endif
+    }
+
+    public static func read(_ descriptor: Int32, into buffer: inout [UInt8]) -> Int {
+        buffer.withUnsafeMutableBytes { raw in
+            #if canImport(Glibc)
+            Glibc.read(descriptor, raw.baseAddress, raw.count)
+            #elseif canImport(Musl)
+            Musl.read(descriptor, raw.baseAddress, raw.count)
+            #else
+            Darwin.read(descriptor, raw.baseAddress, raw.count)
+            #endif
+        }
     }
 
     /// Writes all of `data`; false when the peer is gone or too slow.
-    static func writeAll(_ descriptor: Int32, _ data: Data) -> Bool {
+    public static func writeAll(_ descriptor: Int32, _ data: Data) -> Bool {
         data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return true }
             var offset = 0
             while offset < raw.count {
-                let written = Darwin.write(descriptor, raw.baseAddress! + offset, raw.count - offset)
+                #if canImport(Darwin)
+                let written = Darwin.write(descriptor, base + offset, raw.count - offset)
+                #else
+                let written = send(descriptor, base + offset, raw.count - offset, Int32(MSG_NOSIGNAL))
+                #endif
                 if written < 0 {
                     if errno == EINTR { continue }
                     return false
@@ -177,10 +218,38 @@ public enum SnapshotSocket {
             return true
         }
     }
+
+    /// The uid of the process at the other end of a connection.
+    public static func peerUID(_ descriptor: Int32) -> uid_t? {
+        #if canImport(Darwin)
+        var uid: uid_t = 0
+        var gid: gid_t = 0
+        return getpeereid(descriptor, &uid, &gid) == 0 ? uid : nil
+        #else
+        // struct ucred: pid, uid, gid. SO_PEERCRED is 17 on every Linux.
+        var credentials: (Int32, UInt32, UInt32) = (0, 0, 0)
+        var length = socklen_t(MemoryLayout<(Int32, UInt32, UInt32)>.size)
+        guard getsockopt(descriptor, SOL_SOCKET, 17, &credentials, &length) == 0 else { return nil }
+        return uid_t(credentials.1)
+        #endif
+    }
+
+    static func isSocket(_ mode: some BinaryInteger) -> Bool {
+        UInt32(truncatingIfNeeded: mode) & UInt32(truncatingIfNeeded: S_IFMT) == UInt32(truncatingIfNeeded: S_IFSOCK)
+    }
+
+    static func setNonBlocking(_ descriptor: Int32, _ nonBlocking: Bool) {
+        let flags = fcntl(descriptor, F_GETFL)
+        _ = fcntl(descriptor, F_SETFL, nonBlocking ? flags | O_NONBLOCK : flags & ~O_NONBLOCK)
+    }
+
+    static func closeOnExec(_ descriptor: Int32) {
+        _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC)
+    }
 }
 
 public enum SnapshotServerError: Error, Equatable, Sendable {
-    /// Another FleetBar answers on the socket.
+    /// Another server answers on the socket.
     case inUse
     /// The path is taken by something that is not a socket, or the
     /// directory belongs to another user.
@@ -189,7 +258,7 @@ public enum SnapshotServerError: Error, Equatable, Sendable {
     case system(String, Int32)
 }
 
-/// The app's end of the snapshot socket. `handler` answers each request
+/// The server's end of a snapshot socket. `handler` answers each request
 /// with the response line (a snapshot or a `SnapshotFailure`, without the
 /// newline).
 public final class SnapshotServer: @unchecked Sendable {
@@ -202,37 +271,40 @@ public final class SnapshotServer: @unchecked Sendable {
     /// More connections than this at once are closed at once.
     static let maximumConnections = 16
 
-    private static let logger = Logger(subsystem: "local.fleetbar.FleetBar", category: "snapshot")
-
     public let path: String
     private let handler: Handler
+    private let log: (@Sendable (String) -> Void)?
     private let queue = DispatchQueue(label: "local.fleetbar.snapshot", qos: .utility)
-    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let state = Locked(State())
 
     private struct State {
         var listener: Int32 = -1
         var source: (any DispatchSourceRead)?
         var connections: [Int32: Connection] = [:]
+        /// The socket file's device and inode, to tell it from another's.
+        var file: (dev: UInt64, ino: UInt64)?
     }
 
-    public init(path: String = SnapshotSocket.defaultPath, handler: @escaping Handler) {
+    public init(path: String, log: (@Sendable (String) -> Void)? = nil, handler: @escaping Handler) {
         self.path = path
+        self.log = log
         self.handler = handler
     }
 
-    /// Binds the socket and starts listening. Refuses to take over a socket
-    /// another FleetBar answers on; a stale one (nobody listening) is
-    /// replaced.
-    public func start() throws(SnapshotServerError) {
+    /// Binds the socket and starts listening. A stale socket (nobody
+    /// listening) is replaced; one that answers is taken over only with
+    /// `takeOver` (a server agent's newest stream wins: an older one may
+    /// be left from a connection that died while the Mac slept).
+    public func start(takeOver: Bool = false) throws(SnapshotServerError) {
         guard let address = SnapshotSocket.address(path) else { throw .pathTooLong }
-        try Self.prepareDirectory((path as NSString).deletingLastPathComponent)
+        try Self.prepareDirectory(FleetSystem.directory(of: path))
         var status = stat()
         if lstat(path, &status) == 0 {
-            guard status.st_mode & S_IFMT == S_IFSOCK else { throw .pathTaken(path) }
-            if Self.answers(address) { throw .inUse }
+            guard SnapshotSocket.isSocket(status.st_mode) else { throw .pathTaken(path) }
+            if !takeOver, Self.answers(address) { throw .inUse }
             unlink(path)
         }
-        let listener = socket(AF_UNIX, SOCK_STREAM, 0)
+        let listener = SnapshotSocket.makeSocket()
         guard listener >= 0 else { throw .system("socket", errno) }
         // No umask around bind: it is the whole process's, and another
         // thread creating a file meanwhile would get it too. The directory
@@ -254,53 +326,76 @@ public final class SnapshotServer: @unchecked Sendable {
             unlink(path)
             throw .system("listen", error)
         }
-        _ = fcntl(listener, F_SETFL, fcntl(listener, F_GETFL) | O_NONBLOCK)
-        _ = fcntl(listener, F_SETFD, FD_CLOEXEC)
+        var created = stat()
+        let file = lstat(path, &created) == 0 ? (UInt64(truncatingIfNeeded: created.st_dev), UInt64(truncatingIfNeeded: created.st_ino)) : nil
+        SnapshotSocket.setNonBlocking(listener, true)
+        SnapshotSocket.closeOnExec(listener)
         let source = DispatchSource.makeReadSource(fileDescriptor: listener, queue: queue)
         source.setEventHandler { [weak self] in self?.acceptPending() }
         source.setCancelHandler { close(listener) }
         state.withLock { state in
             state.listener = listener
             state.source = source
+            state.file = file
         }
         source.resume()
-        Self.logger.info("Serving snapshots on \(self.path, privacy: .public)")
+        log?("Serving snapshots on \(path)")
     }
 
-    /// Stops listening and removes the socket.
+    public var isRunning: Bool {
+        state.withLock { $0.source != nil }
+    }
+
+    /// Whether the socket file at `path` is still this server's: another
+    /// server may have taken the path over, or someone removed it.
+    public var ownsPath: Bool {
+        guard let file = state.withLock({ $0.file }) else { return false }
+        var status = stat()
+        guard lstat(path, &status) == 0 else { return false }
+        return UInt64(truncatingIfNeeded: status.st_dev) == file.dev && UInt64(truncatingIfNeeded: status.st_ino) == file.ino
+    }
+
+    /// Stops listening, and removes the socket file if it is still this
+    /// server's.
     public func stop() {
+        let owned = ownsPath
         let (source, connections) = state.withLock { state in
             defer {
                 state.source = nil
                 state.listener = -1
                 state.connections = [:]
+                state.file = nil
             }
             return (state.source, Array(state.connections.values))
         }
         guard let source else { return }
         source.cancel()
         connections.forEach { $0.finishOnQueue() }
-        unlink(path)
+        if owned { unlink(path) }
     }
 
-    /// The directory is the user's own and only theirs.
+    /// The directory is the user's own and only theirs; its parents are
+    /// made as needed, 0700 too.
     static func prepareDirectory(_ directory: String) throws(SnapshotServerError) {
-        do {
-            try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        } catch {
-            throw .system("mkdir", Int32((error as NSError).code))
-        }
         var status = stat()
-        guard stat(directory, &status) == 0 else { throw .system("stat", errno) }
+        if stat(directory, &status) != 0 {
+            let parent = FleetSystem.directory(of: directory)
+            if parent != directory, parent != "/", parent != "." {
+                var parentStatus = stat()
+                if stat(parent, &parentStatus) != 0 { try prepareDirectory(parent) }
+            }
+            if mkdir(directory, 0o700) != 0, errno != EEXIST { throw .system("mkdir", errno) }
+            guard stat(directory, &status) == 0 else { throw .system("stat", errno) }
+        }
         guard status.st_uid == getuid() else { throw .pathTaken(directory) }
-        if status.st_mode & 0o777 != 0o700, chmod(directory, 0o700) != 0 {
+        if UInt32(truncatingIfNeeded: status.st_mode) & 0o777 != 0o700, chmod(directory, 0o700) != 0 {
             throw .system("chmod", errno)
         }
     }
 
     /// Whether a server listens at `address`.
     static func answers(_ address: sockaddr_un) -> Bool {
-        let probe = socket(AF_UNIX, SOCK_STREAM, 0)
+        let probe = SnapshotSocket.makeSocket()
         guard probe >= 0 else { return false }
         defer { close(probe) }
         return SnapshotSocket.connect(probe, to: address) == 0
@@ -315,15 +410,13 @@ public final class SnapshotServer: @unchecked Sendable {
                 if errno == EINTR { continue }
                 return
             }
-            var uid: uid_t = 0
-            var gid: gid_t = 0
-            guard getpeereid(client, &uid, &gid) == 0, uid == getuid() else {
-                Self.logger.error("Refused a connection from uid \(uid)")
+            guard let uid = SnapshotSocket.peerUID(client), uid == getuid() else {
+                log?("Refused a connection from another user")
                 close(client)
                 continue
             }
-            _ = fcntl(client, F_SETFD, FD_CLOEXEC)
-            _ = fcntl(client, F_SETFL, fcntl(client, F_GETFL) | O_NONBLOCK)
+            SnapshotSocket.closeOnExec(client)
+            SnapshotSocket.setNonBlocking(client, true)
             SnapshotSocket.noSignalOnClosedPeer(client)
             let connection = Connection(descriptor: client, queue: queue, handler: handler) { [weak self] in
                 self?.state.withLock { _ = $0.connections.removeValue(forKey: client) }
@@ -372,7 +465,7 @@ public final class SnapshotServer: @unchecked Sendable {
                 if let response {
                     // Blocking, with a time limit, so a large snapshot goes
                     // out whole.
-                    _ = fcntl(descriptor, F_SETFL, fcntl(descriptor, F_GETFL) & ~O_NONBLOCK)
+                    SnapshotSocket.setNonBlocking(descriptor, false)
                     SnapshotSocket.setTimeout(descriptor, SnapshotServer.writeTimeout)
                     _ = SnapshotSocket.writeAll(descriptor, response)
                 }
@@ -391,7 +484,7 @@ public final class SnapshotServer: @unchecked Sendable {
         private func readAvailable() {
             guard !finished, !suspended else { return }
             var chunk = [UInt8](repeating: 0, count: 4096)
-            let count = chunk.withUnsafeMutableBytes { Darwin.read(descriptor, $0.baseAddress, $0.count) }
+            let count = SnapshotSocket.read(descriptor, into: &chunk)
             if count < 0, errno == EAGAIN || errno == EINTR { return }
             guard count > 0 else {
                 // The client went away before a whole line.
@@ -412,7 +505,7 @@ public final class SnapshotServer: @unchecked Sendable {
             } catch {
                 return respond(SnapshotFailure(error: error.message).line)
             }
-            // Nothing more is read while the app answers.
+            // Nothing more is read while the answer is made.
             timer?.cancel()
             timer = nil
             source?.suspend()
@@ -454,37 +547,38 @@ public final class SnapshotServer: @unchecked Sendable {
 }
 
 public enum SnapshotClientError: Error, Equatable, Sendable {
-    /// Nothing listens on the socket: the app is not running.
+    /// Nothing listens on the socket: the app (or the stream) is not
+    /// running.
     case notRunning
-    /// The app did not answer in time.
+    /// No answer in time.
     case timedOut
     case failed(String)
 }
 
-/// The CLI's end of the snapshot socket.
+/// The CLI's end of a snapshot socket.
 public enum SnapshotClient {
     /// Sends `request` and returns the response line, within `timeout`
     /// seconds.
-    public static func send(_ request: SnapshotRequest, to path: String, timeout: Double) -> Result<Data, SnapshotClientError> {
+    public static func send(_ request: SnapshotRequest, to path: String, timeout: Double) -> Swift.Result<Data, SnapshotClientError> {
         guard let address = SnapshotSocket.address(path) else { return .failure(.notRunning) }
-        let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard descriptor >= 0 else { return .failure(.failed("socket: \(String(cString: strerror(errno)))")) }
+        let descriptor = SnapshotSocket.makeSocket()
+        guard descriptor >= 0 else { return .failure(.failed("socket: \(FleetSystem.errorText(errno))")) }
         defer { close(descriptor) }
         SnapshotSocket.noSignalOnClosedPeer(descriptor)
         SnapshotSocket.setTimeout(descriptor, timeout)
         guard SnapshotSocket.connect(descriptor, to: address) == 0 else {
-            return errno == ENOENT || errno == ECONNREFUSED ? .failure(.notRunning) : .failure(.failed("connect: \(String(cString: strerror(errno)))"))
+            return errno == ENOENT || errno == ECONNREFUSED ? .failure(.notRunning) : .failure(.failed("connect: \(FleetSystem.errorText(errno))"))
         }
         guard SnapshotSocket.writeAll(descriptor, request.line) else {
-            return .failure(errno == EAGAIN ? .timedOut : .failed("write: \(String(cString: strerror(errno)))"))
+            return .failure(errno == EAGAIN ? .timedOut : .failed("write: \(FleetSystem.errorText(errno))"))
         }
         var response = Data()
         var chunk = [UInt8](repeating: 0, count: 16 * 1024)
         while true {
-            let count = chunk.withUnsafeMutableBytes { Darwin.read(descriptor, $0.baseAddress, $0.count) }
+            let count = SnapshotSocket.read(descriptor, into: &chunk)
             if count < 0 {
                 if errno == EINTR { continue }
-                return .failure(errno == EAGAIN ? .timedOut : .failed("read: \(String(cString: strerror(errno)))"))
+                return .failure(errno == EAGAIN ? .timedOut : .failed("read: \(FleetSystem.errorText(errno))"))
             }
             if count == 0 { break }
             response.append(contentsOf: chunk[0 ..< count])
@@ -492,7 +586,7 @@ public enum SnapshotClient {
             if response.count > 64 << 20 { return .failure(.failed("response too large")) }
         }
         guard let newline = response.firstIndex(of: UInt8(ascii: "\n")) else {
-            return response.isEmpty ? .failure(.failed("the app closed the connection without an answer")) : .success(response)
+            return response.isEmpty ? .failure(.failed("the server closed the connection without an answer")) : .success(response)
         }
         return .success(response[response.startIndex ..< newline])
     }

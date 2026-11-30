@@ -24,12 +24,21 @@ public struct ChannelEnd: Sendable, Equatable {
 
 /// One running `fleetbar-agent stream` on a host.
 public protocol AgentChannel: AnyObject, Sendable {
-    /// Writes one request line; false when the channel is gone.
+    /// Writes one request line (or several, split by newlines) at once;
+    /// false when the channel is gone. Safe from any thread: one call's
+    /// lines are never interleaved with another's.
     func send(_ line: String) -> Bool
-    /// The next line, or `.timedOut` after `timeout` seconds.
+    /// The next line, or `.timedOut` after `timeout` seconds. Event lines
+    /// (`{"event":…}`) never come here: they go to the event handler.
     func readLine(timeout: Double) async -> AgentLine
     /// Ends the agent's input, so it exits, and waits for ssh to exit.
     func close() async -> ChannelEnd
+    /// Where the agent's events go from now on (nil: nowhere).
+    func setEventHandler(_ handler: (@Sendable (AgentEvent) -> Void)?)
+}
+
+public extension AgentChannel {
+    func setEventHandler(_ handler: (@Sendable (AgentEvent) -> Void)?) {}
 }
 
 /// What the agent's sampler needs of a host: a fixed script run on it, and
@@ -89,6 +98,7 @@ final class SSHAgentChannel: AgentChannel, @unchecked Sendable {
     private struct State {
         var buffer = Data()
         var lines: [String] = []
+        var events: (@Sendable (AgentEvent) -> Void)?
         var ended = false
         var waiter: Waiter?
         var nextWaiter = 0
@@ -104,6 +114,9 @@ final class SSHAgentChannel: AgentChannel, @unchecked Sendable {
     private static let logger = Logger(subsystem: "local.fleetbar.FleetBar", category: "agent")
 
     private let process = Process()
+    /// Holds a send's lines together: a push from the main actor may meet
+    /// a round's request.
+    private let sending = NSLock()
     private let input = Pipe()
     private let output = Pipe()
     private let errors = Pipe()
@@ -169,39 +182,56 @@ final class SSHAgentChannel: AgentChannel, @unchecked Sendable {
     }
 
     private func received(_ chunk: Data) {
-        let resume: (Waiter, AgentLine)? = state.withLock { state in
+        let (resume, events, handler): ((Waiter, AgentLine)?, [AgentEvent], (@Sendable (AgentEvent) -> Void)?) = state.withLock { state in
+            var events: [AgentEvent] = []
             if chunk.isEmpty {
                 state.ended = true
             } else {
                 state.buffer.append(chunk)
                 while let newline = state.buffer.firstIndex(of: UInt8(ascii: "\n")) {
-                    let line = state.buffer[state.buffer.startIndex ..< newline]
-                    state.lines.append(String(decoding: line, as: UTF8.self))
+                    let line = String(decoding: state.buffer[state.buffer.startIndex ..< newline], as: UTF8.self)
                     state.buffer.removeSubrange(state.buffer.startIndex ... newline)
+                    if AgentEvent.isEvent(line) {
+                        // An event that cannot be read is dropped: it asks
+                        // for nothing FleetBar would do.
+                        if let event = AgentEvent.parse(line) { events.append(event) }
+                    } else {
+                        state.lines.append(line)
+                    }
                 }
                 if state.buffer.count > Self.lineLimit {
                     state.buffer.removeAll()
                     state.ended = true
                 }
             }
-            guard let waiter = state.waiter else { return nil }
+            let handler = state.events
+            guard let waiter = state.waiter else { return (nil, events, handler) }
             if !state.lines.isEmpty {
                 state.waiter = nil
-                return (waiter, .line(state.lines.removeFirst()))
+                return ((waiter, .line(state.lines.removeFirst())), events, handler)
             }
             if state.ended {
                 state.waiter = nil
-                return (waiter, .ended)
+                return ((waiter, .ended), events, handler)
             }
-            return nil
+            return (nil, events, handler)
         }
         if let (waiter, line) = resume {
             waiter.timer.cancel()
             waiter.continuation.resume(returning: line)
         }
+        if let handler {
+            events.forEach(handler)
+        }
+    }
+
+    func setEventHandler(_ handler: (@Sendable (AgentEvent) -> Void)?) {
+        state.withLock { $0.events = handler }
     }
 
     func send(_ line: String) -> Bool {
+        sending.lock()
+        defer { sending.unlock() }
         let bytes = Array((line + "\n").utf8)
         let descriptor = input.fileHandleForWriting.fileDescriptor
         var offset = 0

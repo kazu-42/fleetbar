@@ -1,4 +1,8 @@
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// What `fleetbar pick` asks of a host. A requirement left nil is not
 /// checked.
@@ -54,6 +58,9 @@ public struct PlacementResult: Codable, Sendable, Equatable {
         public var maxDiskFreeBytes: Int64?
         public var maxDiskMount: String?
         public var ageSeconds: Double?
+        /// How the host was read; on a server, `self` is the host the
+        /// command runs on.
+        public var source: FleetSnapshot.Source?
     }
 
     public enum Reason: String, Codable, Sendable {
@@ -117,7 +124,8 @@ public enum Placement {
                 loadFive: host.load?.five,
                 maxDiskFreeBytes: nil,
                 maxDiskMount: nil,
-                ageSeconds: host.ageSeconds
+                ageSeconds: host.ageSeconds,
+                source: host.source
             )
             if let roomiest = host.disks?.max(by: { $0.freeBytes < $1.freeBytes }) {
                 candidate.maxDiskFreeBytes = roomiest.freeBytes
@@ -182,14 +190,14 @@ public enum Placement {
     /// "8G", "512M", "1.5T", "20GB", "8GiB" or a number of bytes; K, M, G
     /// and T are powers of 1024, as df -h counts. nil for anything else.
     public static func parseSize(_ text: String) -> Int64? {
-        var number = text.trimmingCharacters(in: .whitespaces).uppercased()
+        var number = FleetText.trimmed(text).uppercased()
         for suffix in ["IB", "B"] where number.hasSuffix(suffix) && number.count > suffix.count {
             number.removeLast(suffix.count)
             break
         }
         var scale = 1.0
-        if let last = number.last, let power = ["K": 1.0, "M": 2.0, "G": 3.0, "T": 4.0][String(last)] {
-            scale = pow(1024, power)
+        if let last = number.last, let power = ["K": 1, "M": 2, "G": 3, "T": 4][String(last)] {
+            scale = (0 ..< power).reduce(1.0) { value, _ in value * 1024 }
             number.removeLast()
         }
         guard !number.isEmpty, number.allSatisfy({ $0.isASCII && ($0.isNumber || $0 == ".") }),

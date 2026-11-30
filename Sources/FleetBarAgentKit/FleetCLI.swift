@@ -1,6 +1,8 @@
-import Darwin
-import FleetBarAgentKit
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 // `fleetbar`: the CLI agents use to decide where to run work. It follows
 // the CLI Agent Spec's Level 1 (https://cli-agent-spec.github.io):
@@ -18,6 +20,11 @@ import Foundation
 //
 // Keys are camelCase, as the rest of FleetBar's JSON (the spec's examples
 // are snake_case).
+//
+// The commands are the same on every host; a `FleetBackend` says where the
+// answers come from: on the Mac the running app (FleetBarCore's
+// `FleetCLI.Context`), on a server the snapshot the Mac sends its agent and
+// the server's own reading (`ServerBackend`).
 
 /// The exit codes fleetbar uses, from the CLI Agent Spec's table.
 public enum FleetExit: Int32, CaseIterable, Sendable {
@@ -72,10 +79,13 @@ public struct FleetFailure: Error, Sendable, Equatable {
 public struct FleetWarning: Codable, Sendable, Equatable {
     public var code: String
     public var message: String
+    /// What to do about it, when there is something.
+    public var hint: String?
 
-    public init(code: String, message: String) {
+    public init(code: String, message: String, hint: String? = nil) {
         self.code = code
         self.message = message
+        self.hint = hint
     }
 }
 
@@ -156,73 +166,57 @@ public struct FleetCall: Sendable, Equatable {
     }
 }
 
-public enum FleetCLI {
-    /// Where the call runs: the app's socket, hosts.json, the one-off
-    /// sampling and the terminal, so the tests can give their own.
-    public struct Context: Sendable {
-        public var socketPath: String
-        /// The hosts of hosts.json.
-        public var hosts: @Sendable () throws -> [HostEntry]
-        /// One sampling of the hosts given, for when the app is not running.
-        public var oneshot: @Sendable (_ hosts: [HostEntry], _ processes: Bool, _ maxAge: Double) async -> FleetSnapshot
-        public var stdoutIsTerminal: Bool
-        public var environment: [String: String]
-        /// Where `scripts/install-cli.sh` links fleetbar.
-        public var installedPath: String
-        /// How long to wait for a snapshot, and for a refresh on top of
-        /// the app's own limit.
-        public var snapshotTimeout: Double = 3
+/// A host a command line may name.
+public struct FleetKnownHost: Sendable, Equatable {
+    public var name: String
+    public var ssh: String?
 
-        public init(
-            socketPath: String = SnapshotSocket.defaultPath,
-            hosts: @escaping @Sendable () throws -> [HostEntry],
-            oneshot: @escaping @Sendable (_ hosts: [HostEntry], _ processes: Bool, _ maxAge: Double) async -> FleetSnapshot,
-            stdoutIsTerminal: Bool = isatty(1) == 1,
-            environment: [String: String] = ProcessInfo.processInfo.environment,
-            installedPath: String = NSHomeDirectory() + "/.local/bin/fleetbar"
-        ) {
-            self.socketPath = socketPath
-            self.hosts = hosts
-            self.oneshot = oneshot
-            self.stdoutIsTerminal = stdoutIsTerminal
-            self.environment = environment
-            self.installedPath = installedPath
-        }
-
-        /// The running app over its socket, or one sampling of the CLI's
-        /// own (MachineStatus over ssh, as the app reads a server without
-        /// its agent) when the app is not running.
-        public static var standard: Context {
-            Context(
-                hosts: { try HostStore().load() },
-                oneshot: { hosts, processes, maxAge in
-                    let controlDirectory = CommandRunner.prepareControlDirectory()
-                    let results = await OneshotSampler.sample(hosts) { host in
-                        HostSamplers.make(for: host, controlDirectory: controlDirectory)
-                    }
-                    return OneshotSampler.snapshot(hosts, results: results, now: Date(), maxAge: maxAge, processes: processes)
-                }
-            )
-        }
-
-        /// JSON unless stdout is a terminal, and always when CI or NO_COLOR
-        /// is set (CLI Agent Spec REQ-F-003).
-        func format(_ chosen: FleetFormat?) -> FleetFormat {
-            if let chosen { return chosen }
-            let ci = environment["CI"].map { !$0.isEmpty } ?? false
-            return !stdoutIsTerminal || ci || environment["NO_COLOR"] != nil ? .json : .table
-        }
+    public init(name: String, ssh: String? = nil) {
+        self.name = name
+        self.ssh = ssh
     }
+}
 
+/// Where a call's answers come from.
+public protocol FleetBackend: Sendable {
+    var stdoutIsTerminal: Bool { get }
+    var environment: [String: String] { get }
+    /// nil when every name is a host the commands may report; otherwise
+    /// why not: a name that is no host (NOT_FOUND), hosts.json unreadable,
+    /// or, on a server whose Mac is not connected, any host but itself.
+    func check(names: [String]) async -> FleetFailure?
+    /// The snapshot of `names` (every host when empty), after a refresh
+    /// when asked; staleness is judged against `maxAge`.
+    func snapshot(names: [String], processes: Bool, refresh: Bool, maxAge: Double) async -> Result<(FleetSnapshot, [FleetWarning]), FleetFailure>
+    /// `fleetbar hosts`'s data.
+    func hosts() async -> Result<(HostsData, [FleetWarning]), FleetFailure>
+    /// `fleetbar doctor`'s data; its problems decide the exit.
+    func doctor(maxAge: Double) async -> DoctorData
+}
+
+extension FleetBackend {
+    /// JSON unless stdout is a terminal, and always when CI or NO_COLOR
+    /// is set (CLI Agent Spec REQ-F-003).
+    public func format(_ chosen: FleetFormat?) -> FleetFormat {
+        if let chosen { return chosen }
+        let ci = environment["CI"].map { !$0.isEmpty } ?? false
+        return !stdoutIsTerminal || ci || environment["NO_COLOR"] != nil ? .json : .table
+    }
+}
+
+public enum FleetCLI {
     public static let tool = "fleetbar"
     /// A pick that finds no host is worth trying again after the hosts'
     /// next reading: the app reads them every 30 s while its popover is
     /// closed.
-    static let retryAfterNoFit = 30_000
+    public static let retryAfterNoFit = 30_000
+    /// Problems that mean the source of the answers is not there at all:
+    /// `doctor` exits UNAVAILABLE on them, PRECONDITION on the others.
+    public static let unavailableProblems: Set<String> = ["APP_NOT_RUNNING", "APP_TIMEOUT", "APP_UNREACHABLE", "MAC_NOT_CONNECTED"]
 
     // MARK: - Running a command line
 
-    public static func run(_ arguments: [String], context: Context) async -> CLIOutput {
+    public static func run(_ arguments: [String], backend: some FleetBackend) async -> CLIOutput {
         let started = ContinuousClock.now
         let call: FleetCall
         switch parse(arguments) {
@@ -230,10 +224,10 @@ public enum FleetCLI {
             call = parsed
         case let .failure(failure):
             // Before anything ran: the format flags may not even be read.
-            let format = context.format(formatHint(arguments))
+            let format = backend.format(formatHint(arguments))
             return finish(nil, command: commandHint(arguments), format: format, result: .failure(failure), warnings: [], started: started)
         }
-        let format = context.format(call.format)
+        let format = backend.format(call.format)
         switch call.invocation {
         case let .help(command):
             return help(command, format: format, started: started)
@@ -247,16 +241,16 @@ public enum FleetCLI {
             let data: AnyEncodable = command.map { AnyEncodable(FleetManifest.entry(for: $0)) } ?? AnyEncodable(FleetManifest.manifest)
             return finish(data, command: command, format: .json, result: .success, warnings: [], started: started, pretty: format == .table)
         case let .status(options):
-            let outcome = await status(options, context: context)
+            let outcome = await status(options, backend: backend)
             return finish(outcome, command: .status, format: format, started: started)
         case let .pick(options):
-            let outcome = await pick(options, context: context)
+            let outcome = await pick(options, backend: backend)
             return finish(outcome, command: .pick, format: format, started: started)
         case .hosts:
-            let outcome = await hosts(context: context)
+            let outcome = await hosts(backend: backend)
             return finish(outcome, command: .hosts, format: format, started: started)
         case let .doctor(maxAge):
-            let outcome = await doctor(maxAge: maxAge, context: context)
+            let outcome = await doctor(maxAge: maxAge, backend: backend)
             return finish(outcome, command: .doctor, format: format, started: started)
         }
     }
@@ -286,7 +280,7 @@ public enum FleetCLI {
     /// The envelope (or, for a person, the text the caller sets), the
     /// stderr lines and the exit status.
     static func finish(_ data: AnyEncodable?, command: FleetCommand?, format: FleetFormat, result: Result, warnings: [FleetWarning], started: ContinuousClock.Instant, pretty: Bool = false) -> CLIOutput {
-        var stderr = warnings.map { "\(tool): warning: \($0.message)\n" }.joined()
+        var stderr = warnings.map { "\(tool): warning: \($0.message)" + ($0.hint.map { " Hint: \($0)" } ?? "") + "\n" }.joined()
         var failure: FleetFailure?
         if case let .failure(value) = result {
             failure = value
@@ -329,9 +323,9 @@ public enum FleetCLI {
 
     // MARK: - status
 
-    static func status(_ options: StatusOptions, context: Context) async -> Outcome {
-        if let failure = unknownNames(options.hosts, context: context) { return Outcome(failure: failure) }
-        let result = await snapshot(names: options.hosts, processes: options.processes, refresh: options.refresh, maxAge: options.maxAge, context: context)
+    static func status(_ options: StatusOptions, backend: some FleetBackend) async -> Outcome {
+        if let failure = await backend.check(names: options.hosts) { return Outcome(failure: failure) }
+        let result = await backend.snapshot(names: options.hosts, processes: options.processes, refresh: options.refresh, maxAge: options.maxAge)
         guard case let .success((snapshot, warnings)) = result else {
             if case let .failure(failure) = result { return Outcome(failure: failure) }
             return Outcome()
@@ -350,10 +344,10 @@ public enum FleetCLI {
 
     // MARK: - pick
 
-    static func pick(_ options: PickOptions, context: Context) async -> Outcome {
+    static func pick(_ options: PickOptions, backend: some FleetBackend) async -> Outcome {
         let names = options.requirements.only + options.requirements.exclude
-        if let failure = unknownNames(names, context: context) { return Outcome(failure: failure) }
-        let result = await snapshot(names: [], processes: false, refresh: options.refresh, maxAge: options.maxAge, context: context)
+        if let failure = await backend.check(names: names) { return Outcome(failure: failure) }
+        let result = await backend.snapshot(names: [], processes: false, refresh: options.refresh, maxAge: options.maxAge)
         guard case let .success((snapshot, warnings)) = result else {
             if case let .failure(failure) = result { return Outcome(failure: failure) }
             return Outcome()
@@ -384,217 +378,62 @@ public enum FleetCLI {
 
     // MARK: - hosts
 
-    /// Discovery: the hosts of hosts.json, the names `--host` and `--only`
-    /// take, with what the app knows of each.
-    static func hosts(context: Context) async -> Outcome {
-        let entries: [HostEntry]
-        do {
-            entries = try context.hosts()
-        } catch {
-            return Outcome(failure: hostsFileFailure(error))
-        }
-        var warnings: [FleetWarning] = []
-        var known: [String: FleetSnapshot.Host] = [:]
-        var running = false
-        switch SnapshotClient.send(SnapshotRequest(request: .snapshot), to: context.socketPath, timeout: context.snapshotTimeout) {
-        case let .success(data):
-            if let snapshot = try? FleetSnapshot.decoder.decode(FleetSnapshot.self, from: data) {
-                running = true
-                for host in snapshot.hosts { known[host.name] = host }
-            } else {
-                warnings.append(FleetWarning(code: "APP_ANSWER_UNREADABLE", message: "FleetBar's answer could not be read, so the hosts' kinds and sources are not known."))
+    /// Discovery: the names `--host` and `--only` take, with what is known
+    /// of each.
+    static func hosts(backend: some FleetBackend) async -> Outcome {
+        switch await backend.hosts() {
+        case let .failure(failure):
+            return Outcome(failure: failure)
+        case let .success((data, warnings)):
+            var rows = [["NAME", "SSH", "KIND", "SOURCE", "AGENT"]]
+            for host in data.hosts {
+                rows.append([FleetText.printable(host.name), host.ssh.map(FleetText.printable) ?? "-", host.kind?.rawValue ?? "-", host.source?.rawValue ?? "-", host.agent.map(agentText) ?? "-"])
             }
-        case .failure(.notRunning):
-            warnings.append(FleetWarning(code: "APP_NOT_RUNNING", message: "FleetBar is not running, so the hosts' kinds and sources are not known."))
-        case .failure:
-            warnings.append(FleetWarning(code: "APP_NOT_ANSWERING", message: "FleetBar did not answer, so the hosts' kinds and sources are not known."))
+            return Outcome(data: AnyEncodable(data), warnings: warnings, text: columns(rows, rightAligned: []))
         }
-        let hosts = entries.map { entry in
-            let host = known[entry.name]
-            return HostsData.Host(
-                name: entry.name,
-                ssh: entry.ssh,
-                kind: host?.kind ?? (entry.isLocal ? .local : nil),
-                source: host?.source,
-                reachable: host?.reachable,
-                agent: host?.agent
-            )
-        }
-        let data = HostsData(appRunning: running, hosts: hosts)
-        var rows = [["NAME", "SSH", "KIND", "SOURCE", "AGENT"]]
-        for host in hosts {
-            rows.append([host.name, host.ssh ?? "-", host.kind?.rawValue ?? "-", host.source?.rawValue ?? "-", host.agent.map { [$0.state, $0.version].compactMap(\.self).joined(separator: " ") } ?? "-"])
-        }
-        return Outcome(data: AnyEncodable(data), warnings: warnings, text: columns(rows, rightAligned: []))
     }
 
     // MARK: - doctor
 
     /// Everything an agent should know before relying on fleetbar, in one
-    /// call: the app and its socket, the versions, each host's answer,
-    /// freshness and agent, and the setup that is missing.
-    static func doctor(maxAge: Double, context: Context) async -> Outcome {
-        var problems: [DoctorData.Problem] = []
-        var app = DoctorData.App(running: false, socketPath: context.socketPath, version: nil)
-        var hosts: [DoctorData.Host] = []
-        let entries: [HostEntry]
-        do {
-            entries = try context.hosts()
-        } catch {
-            entries = []
-            let failure = hostsFileFailure(error)
-            problems.append(.init(code: failure.code, severity: "error", message: failure.message, hint: failure.hint))
-        }
-        switch SnapshotClient.send(SnapshotRequest(request: .snapshot, maxAge: maxAge), to: context.socketPath, timeout: context.snapshotTimeout) {
-        case let .success(data):
-            if let snapshot = try? FleetSnapshot.decoder.decode(FleetSnapshot.self, from: data) {
-                app.running = true
-                app.version = snapshot.appVersion
-                if let version = snapshot.appVersion, version != FleetBarVersion.current {
-                    problems.append(.init(code: "APP_VERSION_MISMATCH", severity: "warning", message: "The running app is version \(version) and this CLI \(FleetBarVersion.current).", hint: "Quit FleetBar and open the app this CLI came with."))
-                }
-                for host in snapshot.hosts {
-                    hosts.append(.init(name: host.name, kind: host.kind, reachable: host.reachable, stale: host.stale, ageSeconds: host.ageSeconds, source: host.source, agent: host.agent))
-                    if !host.reachable {
-                        problems.append(.init(code: "HOST_UNREACHABLE", severity: "error", message: "\(host.name) did not answer its latest round.", hint: host.ssh.map { "Check `ssh \($0) true`; FleetBar keeps trying." } ?? "FleetBar keeps trying."))
-                    } else if host.stale {
-                        problems.append(.init(code: "HOST_STALE", severity: "error", message: "\(host.name)'s reading is older than \(Int(maxAge)) s.", hint: "Run `\(tool) status --host \"\(host.name)\" --refresh`."))
-                    }
-                    switch host.agent?.state {
-                    case "failed":
-                        problems.append(.init(code: "AGENT_FAILED", severity: "warning", message: "\(host.name)'s agent failed; FleetBar reads it with MachineStatus's commands meanwhile.", hint: "FleetBar's settings say why; it tries the agent again later."))
-                    case "unsupported":
-                        problems.append(.init(code: "AGENT_UNSUPPORTED", severity: "warning", message: "No FleetBar agent is built for \(host.name)'s platform; it is read with MachineStatus's commands.", hint: nil))
-                    default:
-                        break
-                    }
-                }
-            } else {
-                app.running = true
-                problems.append(.init(code: "APP_ANSWER_UNREADABLE", severity: "error", message: "The app's answer could not be read.", hint: "Quit FleetBar and open the app this CLI came with."))
-            }
-        case .failure(.notRunning):
-            problems.append(.init(code: "APP_NOT_RUNNING", severity: "error", message: "FleetBar is not running, so fleetbar samples every host itself on each call.", hint: "Open FleetBar.app (it starts at login when that is ticked in its settings)."))
-            hosts = entries.map { .init(name: $0.name, kind: $0.isLocal ? .local : nil, reachable: nil, stale: nil, ageSeconds: nil, source: nil, agent: nil) }
-        case .failure(.timedOut):
-            app.running = true
-            problems.append(.init(code: "APP_TIMEOUT", severity: "error", message: "FleetBar did not answer within \(Int(context.snapshotTimeout)) s.", hint: "Quit and reopen FleetBar if this repeats."))
-        case let .failure(.failed(reason)):
-            problems.append(.init(code: "APP_UNREACHABLE", severity: "error", message: "FleetBar's socket could not be reached (\(reason)).", hint: "Quit and reopen FleetBar."))
-        }
-        let cli = installedCLI(context: context)
-        if !cli.linked {
-            problems.append(.init(code: "CLI_NOT_INSTALLED", severity: "error", message: "\(cli.installedPath) is missing or broken.", hint: "Run scripts/install-cli.sh in FleetBar's repository."))
-        } else if !cli.onPath {
-            problems.append(.init(code: "CLI_NOT_ON_PATH", severity: "error", message: "\((cli.installedPath as NSString).deletingLastPathComponent) is not on PATH.", hint: "Add it to PATH in the shell's profile, or call fleetbar by its full path."))
-        }
-        let errors = problems.filter { $0.severity == "error" }
-        let data = DoctorData(healthy: errors.isEmpty, app: app, cli: cli, agentVersion: AgentProtocol.version, hosts: hosts, problems: problems)
+    /// call. The first problem of severity `error` is the call's error:
+    /// UNAVAILABLE when the answers' source is not there at all (the app
+    /// on the Mac, the Mac on a server), PRECONDITION otherwise.
+    static func doctor(maxAge: Double, backend: some FleetBackend) async -> Outcome {
+        let data = await backend.doctor(maxAge: maxAge)
         var outcome = Outcome(data: AnyEncodable(data), text: doctorText(data))
+        let errors = data.problems.filter { $0.severity == "error" }
         if let first = errors.first {
-            let appDown = errors.contains { ["APP_NOT_RUNNING", "APP_TIMEOUT", "APP_UNREACHABLE"].contains($0.code) }
-            let hostsOnly = errors.allSatisfy { $0.code.hasPrefix("HOST_") }
+            let down = errors.contains { unavailableProblems.contains($0.code) }
+            let passing = errors.allSatisfy { $0.code.hasPrefix("HOST_") }
             outcome.failure = FleetFailure(
-                appDown ? .unavailable : .precondition,
+                down ? .unavailable : .precondition,
                 first.code,
                 errors.count == 1 ? first.message : "\(first.message) (\(errors.count - 1) more problem\(errors.count == 2 ? "" : "s") in data.problems)",
-                retryable: hostsOnly,
-                retryAfterMs: hostsOnly ? retryAfterNoFit : nil,
+                retryable: passing,
+                retryAfterMs: passing ? retryAfterNoFit : nil,
                 hint: first.hint
             )
         }
         return outcome
     }
 
-    static func installedCLI(context: Context) -> DoctorData.CLI {
-        let path = context.installedPath
-        let linked = FileManager.default.isExecutableFile(atPath: path)
-        let directory = (path as NSString).deletingLastPathComponent
-        let onPath = (context.environment["PATH"] ?? "").split(separator: ":").contains { String($0) == directory || String($0) == directory + "/" }
-        return DoctorData.CLI(version: FleetBarVersion.current, installedPath: path, linked: linked, onPath: onPath)
-    }
+    // MARK: - Shared by the backends
 
-    static func hostsFileFailure(_ error: any Error) -> FleetFailure {
-        FleetFailure(.generalError, "HOSTS_FILE_UNREADABLE", "hosts.json could not be read: \(error).", hint: "Fix ~/Library/Application Support/FleetBar/hosts.json, or remove it to start again with this Mac only.")
-    }
-
-    // MARK: - The snapshot
-
-    /// The app's snapshot (after a refresh when asked, or when processes
-    /// are, which the app keeps only while the popover is open), else one
-    /// sampling of the CLI's own with a warning. A refresh that does not
-    /// come back in time is a TIMEOUT.
-    static func snapshot(names: [String], processes: Bool, refresh: Bool, maxAge: Double, context: Context) async -> Swift.Result<(FleetSnapshot, [FleetWarning]), FleetFailure> {
-        let refreshing = refresh || processes
-        let request = SnapshotRequest(
-            request: refreshing ? .refresh : .snapshot,
-            hosts: names.isEmpty ? nil : names,
-            processes: processes ? true : nil,
-            // --refresh samples every named host now (within the app's
-            // limit of one round every few seconds per host).
-            maxAge: refresh ? 0 : maxAge,
-            timeout: refreshing ? SnapshotRequest.defaultTimeout : nil
-        )
-        let timeout = context.snapshotTimeout + (refreshing ? SnapshotRequest.defaultTimeout : 0)
-        switch SnapshotClient.send(request, to: context.socketPath, timeout: timeout) {
-        case let .success(data):
-            if let snapshot = try? FleetSnapshot.decoder.decode(FleetSnapshot.self, from: data) {
-                var warnings: [FleetWarning] = []
-                if refreshing {
-                    let behind = snapshot.hosts.filter { ($0.ageSeconds ?? .infinity) > SnapshotRequest.defaultTimeout + RefreshPlan.minimumInterval }
-                    if !behind.isEmpty {
-                        warnings.append(FleetWarning(code: "REFRESH_INCOMPLETE", message: "\(behind.map(\.name).joined(separator: ", ")) did not finish a round in time; their readings are older."))
-                    }
-                }
-                // The request's age decided what to sample; staleness is
-                // judged against the caller's --max-age.
-                return .success((restaled(snapshot, maxAge: maxAge), warnings))
-            }
-            if let failure = try? FleetSnapshot.decoder.decode(SnapshotFailure.self, from: data) {
-                return .failure(FleetFailure(.generalError, "APP_REFUSED", "FleetBar refused the request: \(failure.error).", hint: "Run `\(tool) doctor`; quit and reopen FleetBar if it persists."))
-            }
-            return .failure(FleetFailure(.generalError, "APP_ANSWER_UNREADABLE", "FleetBar's answer could not be read.", hint: "Quit FleetBar and open the app this CLI came with."))
-        case .failure(.timedOut):
-            return .failure(FleetFailure(
-                .timeout, "APP_TIMEOUT", "FleetBar did not answer within \(Int(timeout)) s.",
-                retryable: true, retryAfterMs: 5_000,
-                hint: "Run `\(tool) doctor`; try again without --refresh for the readings the app already has."
-            ))
-        case .failure(.notRunning):
-            break
-        case let .failure(.failed(reason)):
-            return .failure(FleetFailure(.unavailable, "APP_UNREACHABLE", "FleetBar's socket could not be reached (\(reason)).", retryable: true, retryAfterMs: 5_000, hint: "Run `\(tool) doctor`."))
-        }
-        let hosts: [HostEntry]
-        do {
-            hosts = try context.hosts()
-        } catch {
-            return .failure(hostsFileFailure(error))
-        }
-        let chosen = names.isEmpty ? hosts : hosts.filter { host in names.contains { $0 == host.name || $0 == host.ssh } }
-        let warning = FleetWarning(code: "APP_NOT_RUNNING", message: "FleetBar is not running; every host was sampled once by fleetbar itself (source oneshot).")
-        return .success((await context.oneshot(chosen, processes, maxAge), [warning]))
-    }
-
-    /// NOT_FOUND for names that are no host of hosts.json.
-    static func unknownNames(_ names: [String], context: Context) -> FleetFailure? {
-        guard !names.isEmpty else { return nil }
-        let hosts: [HostEntry]
-        do {
-            hosts = try context.hosts()
-        } catch {
-            return hostsFileFailure(error)
-        }
-        let unknown = names.filter { name in !hosts.contains { $0.name == name || $0.ssh == name } }
+    /// NOT_FOUND for `names` that are none of `known` (by name or ssh
+    /// destination); nil when every one is.
+    public static func notFound(_ names: [String], known: [FleetKnownHost]) -> FleetFailure? {
+        let unknown = names.filter { name in !known.contains { $0.name == name || ($0.ssh != nil && $0.ssh == name) } }
         guard !unknown.isEmpty else { return nil }
         return FleetFailure(
             .notFound, "HOST_NOT_FOUND",
             "No host is named \(unknown.map { "\"\($0)\"" }.joined(separator: ", ")).",
-            hint: "`\(tool) hosts` lists the names: \(hosts.map(\.name).joined(separator: ", "))."
+            hint: "`\(tool) hosts` lists the names: \(known.map(\.name).joined(separator: ", "))."
         )
     }
 
-    static func restaled(_ snapshot: FleetSnapshot, maxAge: Double) -> FleetSnapshot {
+    /// The snapshot with `stale` judged against `maxAge`.
+    public static func restaled(_ snapshot: FleetSnapshot, maxAge: Double) -> FleetSnapshot {
         var snapshot = snapshot
         snapshot.maxAgeSeconds = maxAge
         for index in snapshot.hosts.indices {
@@ -602,6 +441,11 @@ public enum FleetCLI {
             snapshot.hosts[index].stale = host.sampledAt == nil || (host.ageSeconds ?? .infinity) > maxAge
         }
         return snapshot
+    }
+
+    /// Whether `directory` is one of PATH's.
+    public static func isOnPath(_ directory: String, environment: [String: String]) -> Bool {
+        (environment["PATH"] ?? "").split(separator: ":").contains { String($0) == directory || String($0) == directory + "/" }
     }
 
     // MARK: - Text for a person
@@ -621,21 +465,28 @@ public enum FleetCLI {
         return "\(Int((seconds / 3600).rounded()))h"
     }
 
+    static func agentText(_ agent: FleetSnapshot.Agent) -> String {
+        var parts = [agent.state] + [agent.version].compactMap(\.self)
+        if let cli = agent.cli { parts.append("cli \(cli)") }
+        if let skill = agent.skill { parts.append("skill \(skill)") }
+        return parts.joined(separator: " ")
+    }
+
     static func table(_ snapshot: FleetSnapshot) -> String {
         var rows = [["HOST", "KIND", "SOURCE", "AGE", "CPU", "LOAD 1m/5m", "CORES", "FREE", "MEM AVAIL/TOTAL", "DISK FREE", "STATE"]]
         for host in snapshot.hosts {
             let disk = host.disks?.max(by: { $0.freeBytes < $1.freeBytes })
             rows.append([
-                host.name,
+                FleetText.printable(host.name),
                 host.kind?.rawValue ?? "-",
                 host.source.rawValue,
                 age(host.ageSeconds),
                 host.cpu.map { "\(Int($0.percent.rounded()))%" } ?? "-",
-                host.load.map { String(format: "%.2f/%.2f", $0.one, $0.five) } ?? "-",
+                host.load.map { "\(FleetText.fixed($0.one, 2))/\(FleetText.fixed($0.five, 2))" } ?? "-",
                 host.cores.map { String($0.logical) } ?? "-",
-                host.headroom?.freeCores.map { String(format: "%.1f", $0) } ?? "-",
-                host.memory.map { "\(Format.bytes(Double($0.availableBytes)))/\(Format.bytes(Double($0.totalBytes)))" } ?? "-",
-                disk.map { Format.bytes(Double($0.freeBytes)) } ?? "-",
+                host.headroom?.freeCores.map { FleetText.fixed($0, 1) } ?? "-",
+                host.memory.map { "\(FleetText.bytes(Double($0.availableBytes)))/\(FleetText.bytes(Double($0.totalBytes)))" } ?? "-",
+                disk.map { FleetText.bytes(Double($0.freeBytes)) } ?? "-",
                 state(host),
             ])
         }
@@ -646,18 +497,22 @@ public enum FleetCLI {
         var text = ""
         for host in snapshot.hosts {
             guard let processes = host.processes else {
-                text += "\n\(host.name): no process list (\(host.reachable ? "the host was sampled a moment ago without one; ask again in a few seconds" : "unreachable"))\n"
+                let why = switch host.source {
+                case .fleet: "the owner's Mac sends no process lists to other hosts"
+                default: host.reachable ? "the host was sampled a moment ago without one; ask again in a few seconds" : "unreachable"
+                }
+                text += "\n\(FleetText.printable(host.name)): no process list (\(why))\n"
                 continue
             }
             let scope = host.processScope == .user ? "this user's processes" : "all users"
-            text += "\n\(host.name) (\(scope))\n"
+            text += "\n\(FleetText.printable(host.name)) (\(scope))\n"
             if processes.isEmpty {
                 text += "  none listed\n"
                 continue
             }
             var rows = [["PID", "USER", "CPU%", "RSS", "NAME"]]
             for process in processes.prefix(10) {
-                rows.append([String(process.pid), process.user, String(format: "%.1f", process.cpuPercent), process.rssBytes.map { Format.shortBytes(Double($0)) } ?? "-", process.name])
+                rows.append([String(process.pid), FleetText.printable(process.user), FleetText.fixed(process.cpuPercent, 1), process.rssBytes.map { FleetText.shortBytes(Double($0)) } ?? "-", FleetText.printable(process.name)])
             }
             text += columns(rows, rightAligned: [0, 2, 3], indent: "  ")
         }
@@ -672,7 +527,7 @@ public enum FleetCLI {
         let short = placement.candidates.filter { $0.considered && !$0.fits }
         let skipped = placement.candidates.filter { !$0.considered }
         if let best = placement.best {
-            text += "best: \(best.name)\(best.ssh.map { " (ssh \($0))" } ?? " (this Mac)")\n"
+            text += "best: \(FleetText.printable(best.name))\(whereabouts(best))\n"
             text += "  \(headroom(best))\n"
         } else {
             text += "no host fits\(requirements(placement.requirements))\n"
@@ -681,7 +536,7 @@ public enum FleetCLI {
         if !others.isEmpty {
             text += "others:\n"
             for (candidate, note) in others {
-                text += "  \(candidate.name): \(headroom(candidate))\(note.isEmpty ? "" : " — " + note)\n"
+                text += "  \(FleetText.printable(candidate.name)): \(headroom(candidate))\(note.isEmpty ? "" : " — " + note)\n"
             }
         }
         if !skipped.isEmpty {
@@ -689,22 +544,29 @@ public enum FleetCLI {
             for candidate in skipped {
                 // A refresh cannot help a host that is not answering.
                 let down = candidate.reasons.contains(.unreachable)
-                text += "  \(candidate.name): \(candidate.reasons.map { down && $0 == .stale ? "stale" : reason($0) }.joined(separator: ", "))\n"
+                text += "  \(FleetText.printable(candidate.name)): \(candidate.reasons.map { down && $0 == .stale ? "stale" : reason($0) }.joined(separator: ", "))\n"
             }
         }
         return text
     }
 
+    /// " (ssh build-vm)", " (this Mac)" or " (this host)".
+    static func whereabouts(_ candidate: PlacementResult.Candidate) -> String {
+        if candidate.source == .here { return " (this host)" }
+        if let ssh = candidate.ssh { return " (ssh \(FleetText.printable(ssh)))" }
+        return candidate.kind == .local ? " (this Mac)" : ""
+    }
+
     static func headroom(_ candidate: PlacementResult.Candidate) -> String {
         var parts: [String] = []
         if let free = candidate.headroom?.freeCores, let logical = candidate.logicalCores {
-            parts.append(String(format: "%.1f free cores of %d", free, logical) + (candidate.loadFive.map { String(format: " (5-min load %.2f)", $0) } ?? ""))
+            parts.append("\(FleetText.fixed(free, 1)) free cores of \(logical)" + (candidate.loadFive.map { " (5-min load \(FleetText.fixed($0, 2)))" } ?? ""))
         }
         if let memory = candidate.headroom?.availableMemoryBytes {
-            parts.append("\(Format.bytes(Double(memory))) memory available")
+            parts.append("\(FleetText.bytes(Double(memory))) memory available")
         }
         if let disk = candidate.maxDiskFreeBytes {
-            parts.append("\(Format.bytes(Double(disk))) free on \(candidate.maxDiskMount ?? "a disk")")
+            parts.append("\(FleetText.bytes(Double(disk))) free on \(FleetText.printable(candidate.maxDiskMount ?? "a disk"))")
         }
         if candidate.headroom?.busy == true { parts.append("busy") }
         return parts.joined(separator: ", ")
@@ -712,18 +574,18 @@ public enum FleetCLI {
 
     static func requirements(_ requirements: PlacementRequirements) -> String {
         var parts: [String] = []
-        if let cores = requirements.cores { parts.append(String(format: "%g free cores", cores)) }
-        if let memory = requirements.memoryBytes { parts.append("\(Format.bytes(Double(memory))) memory") }
-        if let disk = requirements.diskBytes { parts.append("\(Format.bytes(Double(disk))) disk") }
+        if let cores = requirements.cores { parts.append("\(FleetText.compact(cores)) free cores") }
+        if let memory = requirements.memoryBytes { parts.append("\(FleetText.bytes(Double(memory))) memory") }
+        if let disk = requirements.diskBytes { parts.append("\(FleetText.bytes(Double(disk))) disk") }
         return parts.isEmpty ? "" : " with " + parts.joined(separator: ", ")
     }
 
     static func shortfall(_ candidate: PlacementResult.Candidate, _ requirements: PlacementRequirements) -> String {
         candidate.reasons.map { reason -> String in
             switch reason {
-            case .cores: String(format: "needs %g free cores", requirements.cores ?? 0)
-            case .memory: "needs \(Format.bytes(Double(requirements.memoryBytes ?? 0))) memory"
-            case .disk: "needs \(Format.bytes(Double(requirements.diskBytes ?? 0))) free on a disk"
+            case .cores: "needs \(FleetText.compact(requirements.cores ?? 0)) free cores"
+            case .memory: "needs \(FleetText.bytes(Double(requirements.memoryBytes ?? 0))) memory"
+            case .disk: "needs \(FleetText.bytes(Double(requirements.diskBytes ?? 0))) free on a disk"
             default: Self.reason(reason)
             }
         }.joined(separator: ", ")
@@ -743,18 +605,34 @@ public enum FleetCLI {
 
     static func doctorText(_ data: DoctorData) -> String {
         var text = data.healthy ? "healthy\n" : "problems found\n"
-        text += "app: " + (data.app.running ? "running, version \(data.app.version ?? "?")" : "not running") + " (\(data.app.socketPath))\n"
+        if let server = data.server {
+            text += "host: \(FleetText.printable(server.name)) (this server; its fleetbar answers from what the owner's Mac sends)\n"
+            text += "mac: " + (server.connected ? "connected" : "not connected")
+            if let seconds = server.snapshotAgeSeconds { text += ", snapshot \(age(seconds)) old" }
+            if let interval = server.intervalSeconds { text += ", sent every \(FleetText.compact(interval)) s" }
+            if let version = data.app.version { text += ", FleetBar \(version)" }
+            text += " (\(data.app.socketPath))\n"
+        } else {
+            text += "app: " + (data.app.running ? "running, version \(data.app.version ?? "?")" : "not running") + " (\(data.app.socketPath))\n"
+        }
         text += "cli: \(data.cli.version), \(data.cli.installedPath) \(data.cli.linked ? "installed" : "missing"), \(data.cli.onPath ? "on PATH" : "not on PATH")\n"
-        text += "agents: this build installs \(data.agentVersion)\n"
+        if let server = data.server {
+            for skill in server.skills {
+                text += "skill: \(skill.path) " + (skill.version.map { "version \($0)" } ?? "missing") + "\n"
+            }
+            text += "agent: \(data.agentVersion)\n"
+        } else {
+            text += "agents: this build installs \(data.agentVersion)\n"
+        }
         if !data.hosts.isEmpty {
             var rows = [["HOST", "KIND", "REACHABLE", "AGE", "SOURCE", "AGENT"]]
             for host in data.hosts {
                 rows.append([
-                    host.name, host.kind?.rawValue ?? "-",
+                    FleetText.printable(host.name), host.kind?.rawValue ?? "-",
                     host.reachable.map { $0 ? "yes" : "no" } ?? "-",
                     age(host.ageSeconds) + (host.stale == true ? " (stale)" : ""),
                     host.source?.rawValue ?? "-",
-                    host.agent.map { [$0.state, $0.version].compactMap(\.self).joined(separator: " ") } ?? "-",
+                    host.agent.map(agentText) ?? "-",
                 ])
             }
             text += columns(rows, rightAligned: [], indent: "  ")
@@ -786,6 +664,11 @@ public struct HostsData: Codable, Sendable, Equatable {
     public var appRunning: Bool
     public var hosts: [Host]
 
+    public init(appRunning: Bool, hosts: [Host]) {
+        self.appRunning = appRunning
+        self.hosts = hosts
+    }
+
     public struct Host: Codable, Sendable, Equatable {
         /// What `--host` and `--only` take (an ssh destination also does).
         public var name: String
@@ -795,6 +678,15 @@ public struct HostsData: Codable, Sendable, Equatable {
         /// Absent while the app is not running.
         public var reachable: Bool?
         public var agent: FleetSnapshot.Agent?
+
+        public init(name: String, ssh: String? = nil, kind: FleetSnapshot.Kind? = nil, source: FleetSnapshot.Source? = nil, reachable: Bool? = nil, agent: FleetSnapshot.Agent? = nil) {
+            self.name = name
+            self.ssh = ssh
+            self.kind = kind
+            self.source = source
+            self.reachable = reachable
+            self.agent = agent
+        }
     }
 }
 
@@ -802,27 +694,55 @@ public struct HostsData: Codable, Sendable, Equatable {
 public struct DoctorData: Codable, Sendable, Equatable {
     /// No problem of severity `error`.
     public var healthy: Bool
+    /// The FleetBar app: on the Mac the one the CLI asks; on a server the
+    /// owner's, as far as its connection says.
     public var app: App
     public var cli: CLI
-    /// The agent version this build of FleetBar installs on servers.
+    /// The agent version this build of FleetBar installs on servers (on a
+    /// server: the agent answering).
     public var agentVersion: String
     public var hosts: [Host]
     public var problems: [Problem]
+    /// On a server only: its link to the owner's Mac and its skills.
+    public var server: Server?
+
+    public init(healthy: Bool, app: App, cli: CLI, agentVersion: String, hosts: [Host], problems: [Problem], server: Server? = nil) {
+        self.healthy = healthy
+        self.app = app
+        self.cli = cli
+        self.agentVersion = agentVersion
+        self.hosts = hosts
+        self.problems = problems
+        self.server = server
+    }
 
     public struct App: Codable, Sendable, Equatable {
         public var running: Bool
         public var socketPath: String
         public var version: String?
+
+        public init(running: Bool, socketPath: String, version: String? = nil) {
+            self.running = running
+            self.socketPath = socketPath
+            self.version = version
+        }
     }
 
     public struct CLI: Codable, Sendable, Equatable {
         public var version: String
-        /// Where scripts/install-cli.sh links fleetbar.
+        /// Where fleetbar is installed (`~/.local/bin/fleetbar`).
         public var installedPath: String
         /// It exists and runs.
         public var linked: Bool
         /// Its directory is on PATH.
         public var onPath: Bool
+
+        public init(version: String, installedPath: String, linked: Bool, onPath: Bool) {
+            self.version = version
+            self.installedPath = installedPath
+            self.linked = linked
+            self.onPath = onPath
+        }
     }
 
     public struct Host: Codable, Sendable, Equatable {
@@ -834,6 +754,16 @@ public struct DoctorData: Codable, Sendable, Equatable {
         public var ageSeconds: Double?
         public var source: FleetSnapshot.Source?
         public var agent: FleetSnapshot.Agent?
+
+        public init(name: String, kind: FleetSnapshot.Kind? = nil, reachable: Bool? = nil, stale: Bool? = nil, ageSeconds: Double? = nil, source: FleetSnapshot.Source? = nil, agent: FleetSnapshot.Agent? = nil) {
+            self.name = name
+            self.kind = kind
+            self.reachable = reachable
+            self.stale = stale
+            self.ageSeconds = ageSeconds
+            self.source = source
+            self.agent = agent
+        }
     }
 
     public struct Problem: Codable, Sendable, Equatable {
@@ -842,6 +772,46 @@ public struct DoctorData: Codable, Sendable, Equatable {
         public var severity: String
         public var message: String
         public var hint: String?
+
+        public init(code: String, severity: String, message: String, hint: String? = nil) {
+            self.code = code
+            self.severity = severity
+            self.message = message
+            self.hint = hint
+        }
+    }
+
+    public struct Server: Codable, Sendable, Equatable {
+        /// This host's name in FleetBar (as the Mac calls it), or its
+        /// hostname while the Mac is not connected.
+        public var name: String
+        /// FleetBar on the owner's Mac has this host's agent running.
+        public var connected: Bool
+        /// How old the Mac's latest snapshot is; nil without one.
+        public var snapshotAgeSeconds: Double?
+        /// How often the Mac sends one now: its round interval here.
+        public var intervalSeconds: Double?
+        /// The skill folders the agents here read.
+        public var skills: [Skill]
+
+        public init(name: String, connected: Bool, snapshotAgeSeconds: Double? = nil, intervalSeconds: Double? = nil, skills: [Skill] = []) {
+            self.name = name
+            self.connected = connected
+            self.snapshotAgeSeconds = snapshotAgeSeconds
+            self.intervalSeconds = intervalSeconds
+            self.skills = skills
+        }
+
+        public struct Skill: Codable, Sendable, Equatable {
+            public var path: String
+            /// From its SKILL.md; nil when it is not there.
+            public var version: String?
+
+            public init(path: String, version: String? = nil) {
+                self.path = path
+                self.version = version
+            }
+        }
     }
 }
 

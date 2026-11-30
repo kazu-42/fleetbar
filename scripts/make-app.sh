@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds FleetBar in release mode and assembles build/FleetBar.app, with the
-# servers' agents in its Resources, the fleetbar CLI in its Helpers, and an
+# servers' agents and the fleetbar skill in its Resources, the fleetbar CLI in its Helpers, and an
 # ad-hoc signature. Usage: scripts/make-app.sh
 set -euo pipefail
 
@@ -19,6 +19,9 @@ cp "$products/fleetbar-cli" "$app/Contents/Helpers/fleetbar"
 cp Support/Info.plist "$app/Contents/Info.plist"
 # The servers' agents, which FleetBar installs over ssh (see build-agents.sh).
 scripts/build-agents.sh "$app/Contents/Resources/agents"
+# The fleetbar skill, which FleetBar copies into the servers' skill folders.
+mkdir -p "$app/Contents/Resources/skills"
+cp -R skills/fleetbar "$app/Contents/Resources/skills/fleetbar"
 plutil -lint "$app/Contents/Info.plist" >/dev/null
 
 codesign --force --sign - --timestamp=none "$app"

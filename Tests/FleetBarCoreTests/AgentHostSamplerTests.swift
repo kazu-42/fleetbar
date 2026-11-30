@@ -28,9 +28,13 @@ final class FakeHost: AgentRemote, @unchecked Sendable {
         var uploads: [URL] = []
         var streams = 0
         var requests: [String] = []
+        /// The fleet lines the agent was sent, in order.
+        var fleetLines: [String] = []
     }
 
     let state = OSAllocatedUnfairLock(initialState: State())
+    /// The agent streams started, last last.
+    let channels = OSAllocatedUnfairLock<[FakeChannel]>(initialState: [])
 
     func run(_ script: String, input: URL?) async -> ProcessResult {
         state.withLock { state in
@@ -79,7 +83,21 @@ final class FakeHost: AgentRemote, @unchecked Sendable {
         }
         var hello = AgentHello(kernel: "Linux", arch: "x86_64")
         hello.version = installed
-        return FakeChannel(host: self, lines: [.line(AgentLines.encode(hello))], end: ChannelEnd(status: 0))
+        let channel = FakeChannel(host: self, lines: [.line(AgentLines.encode(hello))], end: ChannelEnd(status: 0))
+        channels.withLock { $0.append(channel) }
+        return channel
+    }
+
+    /// The agent's reply lines to what one write sent: a fleet line gets
+    /// none, each request its own.
+    func replies(toWrite text: String) -> [String] {
+        text.split(separator: "\n").flatMap { line -> [String] in
+            if line.hasPrefix(FleetLine.prefix) {
+                state.withLock { $0.fleetLines.append(String(line)) }
+                return []
+            }
+            return replies(to: String(line))
+        }
     }
 
     /// The agent's reply lines to one request line.
@@ -122,6 +140,7 @@ final class FakeChannel: AgentChannel, @unchecked Sendable {
     private let host: FakeHost
     private let state: OSAllocatedUnfairLock<(lines: [AgentLine], closed: Bool)>
     private let end: ChannelEnd
+    private let events = OSAllocatedUnfairLock<(@Sendable (AgentEvent) -> Void)?>(initialState: nil)
 
     init(host: FakeHost, lines: [AgentLine], end: ChannelEnd) {
         self.host = host
@@ -131,9 +150,18 @@ final class FakeChannel: AgentChannel, @unchecked Sendable {
 
     func send(_ line: String) -> Bool {
         guard !state.withLock({ $0.closed }) else { return false }
-        let replies = host.replies(to: line)
+        let replies = host.replies(toWrite: line)
         state.withLock { $0.lines += replies.map(AgentLine.line) }
         return true
+    }
+
+    func setEventHandler(_ handler: (@Sendable (AgentEvent) -> Void)?) {
+        events.withLock { $0 = handler }
+    }
+
+    /// The agent writes an event, as fleetbar's --refresh on its host makes it.
+    func emit(_ event: AgentEvent) {
+        events.withLock { $0 }?(event)
     }
 
     func readLine(timeout: Double) async -> AgentLine {
@@ -173,7 +201,7 @@ final class FakeFallback: HostSampler {
 
     private func sampler(enabled: Bool = true) throws -> AgentHostSampler {
         let clock = clock
-        return AgentHostSampler(remote: host, bundle: try bundle(), fallback: fallback, enabled: enabled) { clock.withLock { $0 } }
+        return AgentHostSampler(remote: host, bundle: try bundle(), fallback: fallback, enabled: enabled, clock: { clock.withLock { $0 } })
     }
 
     /// This build's agent, installed on the host before the test.
@@ -344,6 +372,55 @@ final class FakeFallback: HostSampler {
         _ = await sampler.sample(RoundRequest(processes: true))
         #expect(fallback.rounds == 1)
         #expect(host.state.withLock { $0.streams } == 0)
+    }
+
+    @Test func aRoundCarriesTheFleetLineAndTheLinkAndEventsReachTheStream() async throws {
+        installCurrent()
+        let link = AgentLink()
+        let events = OSAllocatedUnfairLock<[AgentEvent]>(initialState: [])
+        let clock = clock
+        let sampler = AgentHostSampler(
+            remote: host, bundle: try bundle(), fallback: fallback, link: link,
+            events: { event in events.withLock { $0.append(event) } },
+            clock: { clock.withLock { $0 } }
+        )
+        // Nothing can be pushed before the stream is open.
+        #expect(!link.send("fleet {}"))
+        let result = await sampler.sample(RoundRequest(processes: false, fleet: "fleet {\"v\":1}"))
+        guard case .reading = result else {
+            Issue.record("expected a reading, got \(result)")
+            return
+        }
+        // The fleet line went with the round's request, in one write.
+        #expect(host.state.withLock { $0.fleetLines } == ["fleet {\"v\":1}"])
+        #expect(host.state.withLock { $0.requests.count } == 1)
+        // Between rounds the link reaches the open stream, and the stream's
+        // events come back.
+        #expect(link.send("fleet {\"v\":1,\"refreshed\":3}"))
+        #expect(host.state.withLock { $0.fleetLines.count } == 2)
+        host.channels.withLock { $0.last }?.emit(AgentEvent(id: 3))
+        #expect(events.withLock { $0 } == [AgentEvent(id: 3)])
+        // Sharing checks fleetbar for the server's own agents once per
+        // connection (this made-up host answers no such check).
+        let checks = { self.host.state.withLock { $0.scripts.filter { $0.contains("dir-link") }.count } }
+        #expect(checks() == 1)
+        #expect(sampler.companions?.problem != nil)
+        _ = await sampler.sample(RoundRequest(processes: false, fleet: "fleet {\"v\":1}"))
+        #expect(checks() == 1)
+        // A stream that is closed takes nothing more, and sends nothing.
+        await sampler.shutdown()
+        #expect(!link.send("fleet {}"))
+        host.channels.withLock { $0.last }?.emit(AgentEvent(id: 4))
+        #expect(events.withLock { $0.count } == 1)
+    }
+
+    @Test func withoutSharingNoFleetLineGoesAndNothingIsChecked() async throws {
+        installCurrent()
+        let sampler = try sampler()
+        _ = await sampler.sample(RoundRequest(processes: false))
+        #expect(host.state.withLock { $0.fleetLines }.isEmpty)
+        #expect(!host.state.withLock { $0.scripts.contains { $0.contains("dir-link") } })
+        #expect(sampler.companions == nil)
     }
 
     @Test func eachPlatformHasItsFile() {
