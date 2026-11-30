@@ -11,6 +11,12 @@ struct FleetBarApp: App {
         let model = MonitorModel()
         model.start()
         WindowCheck.model = model
+        // The CLI's snapshots come from the app the person runs, not from
+        // a --check-windows run beside it.
+        if WindowCheck.directory == nil {
+            model.serveSnapshots()
+            AppDelegate.model = model
+        }
         _model = State(initialValue: model)
     }
 
@@ -37,6 +43,15 @@ struct FleetBarApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// The model serving the snapshot socket, which goes when the app does.
+    @MainActor static var model: MonitorModel?
+
+    func applicationWillTerminate(_ notification: Notification) {
+        MainActor.assumeIsolated {
+            Self.model?.stopServingSnapshots()
+        }
+    }
+
     func applicationWillFinishLaunching(_ notification: Notification) {
         // FleetBar.app sets LSUIElement; a bare binary started from a shell
         // needs the same policy to stay out of the Dock.

@@ -4,11 +4,12 @@ import FleetBarCore
 // The CLI flags print and exit without ever creating NSApplication, so
 // agents can call the binary from a shell; without them the menu bar app
 // starts.
-switch CLICommand.parse(Array(CommandLine.arguments.dropFirst())) {
+switch CLICommand.parse(Array(CommandLine.arguments.dropFirst()), invokedAs: CommandLine.arguments.first) {
 case .app:
     FleetBarApp.main()
 case let .invalid(message):
-    FileHandle.standardError.write(Data("FleetBar: \(message)\n\n\(CLICommand.usage)\n".utf8))
+    // Short, for an agent reading it: the mistake and where the usage is.
+    FileHandle.standardError.write(Data("fleetbar: \(message)\nfleetbar --help prints the usage.\n".utf8))
     exit(2)
 case let .command(.checkWindows(directory, popoverOnly)):
     // The real app, which then checks its own windows and exits.

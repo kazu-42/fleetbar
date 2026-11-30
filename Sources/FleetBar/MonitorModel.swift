@@ -50,6 +50,9 @@ final class MonitorModel {
     @ObservationIgnored private let controlDirectory: URL?
     @ObservationIgnored private let agentBundle = AgentBundle.app()
     @ObservationIgnored private var events: SystemEvents?
+    @ObservationIgnored private var snapshotServer: SnapshotServer?
+    /// `refresh` requests waiting for rounds to finish.
+    @ObservationIgnored private var roundWaiters: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private var watcher: DirectoryWatcher?
     @ObservationIgnored private let logger = Logger(subsystem: "local.fleetbar.FleetBar", category: "monitor")
 
@@ -279,6 +282,7 @@ final class MonitorModel {
             details[worker.host.name] = worker.detail
         }
         scheduleNext(worker)
+        wakeRoundWaiters()
     }
 
     // MARK: - Hosts
@@ -475,6 +479,131 @@ final class MonitorModel {
         for worker in workers {
             await worker.finish()
         }
+    }
+
+    // MARK: - Snapshots for the CLI
+
+    /// Answers `fleetbar status` and `fleetbar pick` on the snapshot
+    /// socket. The listener costs nothing until a client connects.
+    func serveSnapshots(at path: String = SnapshotSocket.defaultPath) {
+        guard snapshotServer == nil else { return }
+        let server = SnapshotServer(path: path) { [weak self] request in
+            guard let self else { return SnapshotFailure(error: "FleetBar is quitting").line.dropLast() }
+            return await self.respond(to: request)
+        }
+        do {
+            try server.start()
+            snapshotServer = server
+        } catch {
+            logger.notice("Not serving snapshots on \(path, privacy: .public): \(String(describing: error), privacy: .public)")
+        }
+    }
+
+    func stopServingSnapshots() {
+        snapshotServer?.stop()
+        snapshotServer = nil
+    }
+
+    /// One request's response line, without its newline.
+    func respond(to request: SnapshotRequest) async -> Data {
+        let maxAge = request.maxAge ?? FleetSnapshot.defaultMaxAge
+        let processes = request.processes ?? false
+        let snapshot = switch request.request {
+        case .snapshot:
+            snapshot(hosts: request.hosts, processes: processes, maxAge: maxAge)
+        case .refresh:
+            await refresh(hosts: request.hosts, processes: processes, maxAge: maxAge, timeout: request.timeout ?? SnapshotRequest.defaultTimeout)
+        }
+        do {
+            return try FleetSnapshot.encoder(pretty: false).encode(snapshot)
+        } catch {
+            return SnapshotFailure(error: "could not encode the snapshot").line.dropLast()
+        }
+    }
+
+    /// What the app holds of the hosts named (by name or ssh destination;
+    /// nil for all): their latest readings, how old and from where.
+    func snapshot(hosts names: [String]?, processes: Bool, maxAge: Double) -> FleetSnapshot {
+        let now = Date()
+        return FleetSnapshot(
+            generatedAt: now,
+            appRunning: true,
+            maxAgeSeconds: maxAge,
+            hosts: selected(names).map { worker in
+                FleetSnapshot.Host(
+                    entry: worker.host,
+                    reading: worker.reading,
+                    consecutiveFailures: worker.consecutiveFailures,
+                    source: worker.host.isLocal ? .native : (worker.agentStatus?.isInUse == true ? .agent : .machinestatus),
+                    now: now,
+                    maxAge: maxAge,
+                    processes: processes
+                )
+            }
+        )
+    }
+
+    /// Runs a round now for each named host whose reading is older than
+    /// `maxAge` (or has no processes when they are asked for), at most one
+    /// every `RefreshPlan.minimumInterval` per host, waits for them (at
+    /// most `timeout`), then gives the snapshot. Paused or not: someone
+    /// asked. The hosts' own pace carries on from the end of these rounds.
+    func refresh(hosts names: [String]?, processes: Bool, maxAge: Double, timeout: Double) async -> FleetSnapshot {
+        let deadline = ContinuousClock.now + .seconds(timeout)
+        // Twice at most: a round already running may not list processes.
+        for _ in 0 ..< 2 {
+            var waiting: [(worker: HostWorker, rounds: Int)] = []
+            for worker in selected(names) {
+                let decision = RefreshPlan.decide(
+                    age: worker.reading.map { Date().timeIntervalSince($0.date) },
+                    hasProcesses: worker.reading?.processTable != nil,
+                    wantsProcesses: processes,
+                    maxAge: maxAge,
+                    inFlight: worker.inFlight,
+                    sinceRefresh: worker.lastRefresh.map { (ContinuousClock.now - $0).seconds }
+                )
+                switch decision {
+                case .fresh, .tooSoon:
+                    continue
+                case .wait:
+                    waiting.append((worker, worker.counts.rounds))
+                case .start:
+                    guard !stopped else { continue }
+                    let rounds = worker.counts.rounds
+                    worker.lastRefresh = .now
+                    worker.trigger(RoundRequest(processes: popoverOpen || processes, detail: worker.detailVisible))
+                    waiting.append((worker, rounds))
+                }
+            }
+            guard !waiting.isEmpty else { break }
+            await waitForRounds(waiting, until: deadline)
+            guard ContinuousClock.now < deadline else { break }
+        }
+        return snapshot(hosts: names, processes: processes, maxAge: maxAge)
+    }
+
+    private func selected(_ names: [String]?) -> [HostWorker] {
+        guard let names else { return workers }
+        return workers.filter { worker in names.contains { $0 == worker.host.name || $0 == worker.host.ssh } }
+    }
+
+    /// Until each worker has finished a round past `rounds`, or `deadline`.
+    private func waitForRounds(_ waiting: [(worker: HostWorker, rounds: Int)], until deadline: ContinuousClock.Instant) async {
+        let timer = Task { [weak self] in
+            try? await Task.sleep(until: deadline, clock: .continuous)
+            self?.wakeRoundWaiters()
+        }
+        defer { timer.cancel() }
+        while waiting.contains(where: { entry in entry.worker.counts.rounds <= entry.rounds && workers.contains { $0 === entry.worker } }), ContinuousClock.now < deadline {
+            await withCheckedContinuation { roundWaiters.append($0) }
+        }
+    }
+
+    private func wakeRoundWaiters() {
+        guard !roundWaiters.isEmpty else { return }
+        let waiters = roundWaiters
+        roundWaiters = []
+        waiters.forEach { $0.resume() }
     }
 
     // MARK: - Launch at login

@@ -144,31 +144,35 @@ actor FakeLinuxServer {
         #expect(await sampleRound(sampler, cores: &cores, runner: runner) == .baseline)
     }
 
-    @Test func summariesReportUnreachableHosts() async {
-        let summaries = await HostSummary.sample(
-            [HostEntry(name: "Down", ssh: "down"), HostEntry(name: "Fake", ssh: "fake")],
-            interval: .milliseconds(10)
-        ) { host in
+    @Test func oneSamplingReportsUnreachableHosts() async {
+        let hosts = [HostEntry(name: "Down", ssh: "down"), HostEntry(name: "Fake", ssh: "fake")]
+        let results = await OneshotSampler.sample(hosts, interval: .milliseconds(10)) { host in
             guard host.name != "Down" else { return RemoteHostSampler { _ in "" } }
             let server = FakeLinuxServer()
             return RemoteHostSampler { await server.respond(to: $0) }
         }
-        #expect(summaries.map(\.name) == ["Down", "Fake"])
-        #expect(summaries[0] == HostSummary(name: "Down", result: .empty))
-        #expect(summaries[0].reachable == false)
-        #expect(summaries[1].reachable)
-        #expect(summaries[1].cpuPercent == 60)
-        #expect(summaries[1].cores == 2)
-        #expect(summaries[1].memoryTotalBytes == Int64(16_384_000 * 1_024))
-        #expect(summaries[1].rxBytesPerSecond == 100_000)
-        #expect(summaries[1].disks?.map(\.mountPoint) == ["/"])
+        let now = Date()
+        let snapshot = OneshotSampler.snapshot(hosts, results: results, now: now, maxAge: 120, processes: false)
+        #expect(!snapshot.appRunning)
+        #expect(snapshot.hosts.map(\.name) == ["Down", "Fake"])
+        #expect(snapshot.hosts.map(\.source) == [.oneshot, .oneshot])
+        let down = snapshot.hosts[0]
+        #expect(!down.reachable && down.stale && down.sampledAt == nil && down.cpu == nil)
+        let fake = snapshot.hosts[1]
+        #expect(fake.reachable && !fake.stale)
+        #expect(fake.kind == .linux)
+        #expect(fake.cpu?.percent == 60)
+        #expect(fake.cores?.logical == 2)
+        #expect(fake.memory?.totalBytes == Int64(16_384_000 * 1_024))
+        #expect(fake.network?.rxBytesPerSecond == 100_000)
+        #expect(fake.disks?.map(\.mount) == ["/"])
     }
 
-    @Test func summaryJSONLeavesOutWhatAnUnreachableHostCouldNotReport() throws {
-        let data = try HostSummary.encode([HostSummary(name: "Down", result: .empty)])
-        let objects = try #require(try JSONSerialization.jsonObject(with: data) as? [[String: Any]])
-        #expect(objects.count == 1)
-        #expect(Set(objects[0].keys) == ["name", "reachable"])
+    @Test func anUnreachableHostsEntryLeavesOutWhatItCouldNotReport() throws {
+        let snapshot = OneshotSampler.snapshot([HostEntry(name: "Down", ssh: "down")], results: [.empty], now: Date(), maxAge: 120, processes: true)
+        let data = try FleetSnapshot.encoder(pretty: false).encode(snapshot.hosts[0])
+        let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(Set(object.keys) == ["name", "ssh", "reachable", "consecutiveFailures", "source", "stale"])
     }
 }
 

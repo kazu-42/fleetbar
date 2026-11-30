@@ -122,39 +122,17 @@ On the Mac the agents took FleetBar and its ssh from 0.042% to 0.006% closed and
 
 `scripts/build-agents.sh` builds the agents and `scripts/make-app.sh` puts them in the app's `Contents/Resources/agents`. The Linux agents are static musl binaries cross-compiled on the Mac with the Swift Static Linux SDK, which needs the swift.org toolchain of the same version (Xcode's cannot use it); the script's header has the two commands that install them for the current user. They are built with `--build-system native`: SwiftBuild, the default, linked the Mac-only dependencies (MachineStatus, Foundation and ICU) into the Linux binary too, 57 MB instead of 12.
 
-## For agents: `--json`
+## For agents: `fleetbar`
 
 ```sh
-.build/release/FleetBar --json
+scripts/install-cli.sh                        # ~/.local/bin/fleetbar -> build/FleetBar.app's binary
+fleetbar pick --cores 4 --memory 8G           # the host with the most headroom that fits; exit 3 if none
+fleetbar status --json                        # every host: freshness, CPU, load, memory, disks, headroom
 ```
 
-samples every host twice, one second apart (CPU and network are rates), prints one JSON array and exits. It does not start the UI. Example (values made up):
+`fleetbar` is how an agent (Claude Code, Codex, an Orca worker, a script) decides where to run work. It reads the running app's snapshot over a Unix domain socket only the user can reach (`~/Library/Application Support/FleetBar/fleetbar.sock`), in about 10 ms and without sampling anything: each host comes with when it was read and how (this Mac's kernel, FleetBar's agent, MachineStatus). `--refresh` asks the app for a round now (at most one per host every 5 s), `--procs` adds the busiest processes, and a host older than `--max-age` (120 s) is marked stale. When the app is not running, `fleetbar` samples every host once itself and says so (`"source": "oneshot"`). `pick` ranks the reachable, fresh hosts by free cores (logical CPUs less the 1-minute load) and available memory and checks `--cores`, `--memory` and `--disk`; it exits 0 when a host fits, 3 when none does and 2 for a usage error. The JSON is versioned (`schemaVersion: 1`). [docs/agents.md](docs/agents.md) is the guide: the rules, every field and its unit, examples.
 
-```json
-[
-  {
-    "cores" : 16,
-    "cpuPercent" : 23.5,
-    "disks" : [
-      { "availableBytes" : 150323855360, "mountPoint" : "/", "sizeBytes" : 214748364800, "usedBytes" : 64424509440, "usedPercent" : 30 }
-    ],
-    "hostname" : "build-vm",
-    "kernel" : "Linux",
-    "load1" : 3.1, "load5" : 2.8, "load15" : 2.5,
-    "memoryTotalBytes" : 68719476736,
-    "memoryUsedBytes" : 10737418240,
-    "name" : "Build VM",
-    "reachable" : true,
-    "release" : "Ubuntu 24.04 LTS",
-    "rxBytesPerSecond" : 60000,
-    "txBytesPerSecond" : 20000,
-    "uptimeSeconds" : 86400
-  },
-  { "name" : "Office Mac", "reachable" : false }
-]
-```
-
-An unreachable host has only `name` and `reachable: false`. `cpuPercent` is the whole machine (0–100); `load1 / cores` above 1 means work is queuing. This Mac's disk byte values are exact; a server's are parsed back from df's rounded figures (two or three significant digits). Hosts are sampled in parallel, so the call takes about as long as the slowest host (a couple of seconds over SSH). The exit status is 0 whenever the JSON was printed.
+It is a CLI rather than an MCP server because every agent that would use it has a shell, and a CLI needs no server per session and no setup per client. An MCP server could wrap the same socket later for a client without a shell: it is a one-line JSON request and a one-line JSON answer.
 
 ## Measuring: `--bench`
 
@@ -193,11 +171,12 @@ Stats redraws its menu bar widgets every few seconds all the time. FleetBar only
 
 - Each host has one sleeping task. Its timer tolerance is 10% of the delay while the popover is open and 20% while it is closed, so macOS can coalesce wake-ups (the hosts' rounds usually land together; closed rounds come every 30–36 s).
 - This Mac is read from the kernel: CPU ticks and memory from Mach host statistics, swap, load and boot time from sysctl, network counters from `getifaddrs`, disks from `getfsstat`/`statfs`, processes from libproc. Closed and popover rounds start no process, and closed rounds do not list processes at all; the first open round reads them twice, half a second apart. Only This Mac's visible detail window runs `/bin/ps`.
-- A server read by its agent costs one request line and one reply line per round on a channel that stays open: no process starts for a round, on the Mac or on the server, and between rounds the agent and its ssh wait blocked on their input. One SSH master connection per host is shared by the agent, the fallback's rounds and `--json`, so nothing needs a TCP or SSH handshake after the first.
+- A server read by its agent costs one request line and one reply line per round on a channel that stays open: no process starts for a round, on the Mac or on the server, and between rounds the agent and its ssh wait blocked on their input. One SSH master connection per host is shared by the agent and the fallback's rounds, so nothing needs a TCP or SSH handshake after the first.
 - A server read by MachineStatus costs one multiplexed ssh channel per round, and on the server a shell with its commands (`ps`, `df`, …); the master connection closes 5 minutes after its last use.
 - Every command runs at utility QoS with a 10 s limit; on timeout its whole process group is terminated. No thread blocks while a command runs.
 - The menu bar label depends only on the icon state, which is set only when the symbol changes; nothing animates. The columns, their charts and process lists are published to the popover only while it is open, and a host's history to its detail window only while that window is visible; charts take at most 300 points. The popover's small charts and gauges are drawn with Canvas.
 - The disks, the battery, the GPU and the interface are read only in rounds of an open popover or detail window, so a closed popover reads exactly what it read before.
+- The snapshot socket for `fleetbar` costs nothing while nobody asks: its listener is a dispatch source that wakes the app only for a connection, it answers from what the app already holds, and nothing is written to disk for it. Only `--refresh` and `--procs` run a round, at most one per host every 5 s.
 - No telemetry, analytics or network access other than the ssh connections above.
 
 Measured with `--bench` on an Apple silicon Mac monitoring itself, a Linux VM and another Mac over SSH, default intervals, 90 s per state (CPU time as a share of one core, from `proc_pid_rusage`; package idle wake-ups read 0 on Apple silicon):
@@ -241,10 +220,11 @@ shows every round (outcome, failures, popover state), pauses, hosts that stop or
 
 - `Sources/FleetBarAgentKit` — the agent's protocol and its Linux reader (`LinuxSampler`, the /proc parsers); no dependency, so it builds for Linux too.
 - `Sources/FleetBarAgent` — the `fleetbar-agent` executable: `stream`, `version` and `sshd-usage`.
-- `Sources/FleetBarCore` — the samplers (`LocalHostSampler`, `LiveLocalSource` and `LocalDevices` for this Mac, `AgentHostSampler` with its ssh channel and installer for the servers, `RemoteHostSampler` with MachineStatus over ssh and FleetBar's `RemoteProbe`), the ps, ioreg, diskstats, perflevel and battery parsers, the gauge, mirrored-scale and connectivity-grid math, each host's `HostHistory`, the leak check, chart scales, runners, the host list and hosts.json, the refresh policy, the icon mapping, filters, formatting, the `--json` summaries and the `--bench` report. No UI.
+- `Sources/FleetBarCore` — the samplers (`LocalHostSampler`, `LiveLocalSource` and `LocalDevices` for this Mac, `AgentHostSampler` with its ssh channel and installer for the servers, `RemoteHostSampler` with MachineStatus over ssh and FleetBar's `RemoteProbe`), the ps, ioreg, diskstats, perflevel and battery parsers, the gauge, mirrored-scale and connectivity-grid math, each host's `HostHistory`, the leak check, chart scales, runners, the host list and hosts.json, the refresh policy, the icon mapping, filters, formatting, the snapshot agents read (`FleetSnapshot`, `Placement` for `pick`, `SnapshotSocket` with its server and client, `FleetCLI`, `OneshotSampler`) and the `--bench` report. No UI.
 - `Sources/FleetBar` — the app: `main.swift` (CLI or app), the main-actor model that paces each host's loop, the bench, system event observers, the SwiftUI views (`Stats/` holds the Stats-style parts, palette, charts and portals; `Detail/` the detail window), the screenshot renderer and the check of the real windows (`--check-windows`).
 - `Tests/FleetBarCoreTests` — Swift Testing tests, including an end-to-end round on this Mac and the agent's install and fallback against a made-up host.
 - `Tests/FleetBarAgentKitTests` — the protocol (and the lines it refuses) and the Linux reader on fixtures.
 - `Tests/FleetBarTests` — tests of the app's views that need a window, such as the detail window's observer surviving the switch from "loading" to the pane.
 - `Vendor/Rayon` — Rayon at a pinned commit; only `Foundation/MachineStatus` is used, for the servers. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-- `scripts` — `make-app.sh` builds the app bundle, `build-agents.sh` the agents; `rusage.swift` measures a running process.
+- `scripts` — `make-app.sh` builds the app bundle, `build-agents.sh` the agents, `install-cli.sh` links `fleetbar` into ~/.local/bin; `rusage.swift` measures a running process.
+- `docs/agents.md` — the guide to `fleetbar status` and `fleetbar pick` and the JSON schema.
