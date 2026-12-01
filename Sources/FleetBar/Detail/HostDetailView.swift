@@ -65,6 +65,11 @@ struct DetailWindowContent: View {
                 module = requested
             }
         }
+        .onChange(of: model.requestedRanges[hostName], initial: true) {
+            if let requested = model.takeRequestedRange(host: hostName) {
+                range = requested
+            }
+        }
         .background {
             DetailWindowObserver { visible, window in
                 model.setDetailVisible(visible, host: hostName, window: window)
@@ -87,7 +92,8 @@ struct HostDetailView: View {
     var scrollable = true
 
     var body: some View {
-        let samples = detail.history.samples(in: range, now: now)
+        let samples = range.tier == nil ? detail.history.samples(in: range, now: now) : []
+        let long = LongRangeHistory(detail.history, range: range, now: now)
         let span = now.addingTimeInterval(-range.seconds) ... now
         let modules = DetailModules.shown(for: detail)
         HStack(alignment: .top, spacing: 0) {
@@ -98,28 +104,28 @@ struct HostDetailView: View {
                 Divider()
                 if scrollable {
                     ScrollView {
-                        content(samples: samples, span: span)
+                        content(samples: samples, span: span, long: long)
                     }
                 } else {
-                    content(samples: samples, span: span)
+                    content(samples: samples, span: span, long: long)
                 }
             }
         }
     }
 
-    private func content(samples: [HistorySample], span: ClosedRange<Date>) -> some View {
+    private func content(samples: [HistorySample], span: ClosedRange<Date>, long: LongRangeHistory?) -> some View {
         Group {
             switch module {
             case .cpu:
-                CPUSection(detail: detail, samples: samples, span: span)
+                CPUSection(detail: detail, samples: samples, span: span, long: long)
             case .memory:
-                MemorySection(detail: detail, samples: samples, span: span, range: range, now: now)
+                MemorySection(detail: detail, samples: samples, span: span, range: range, now: now, long: long)
             case .network:
-                NetworkSection(detail: detail, samples: samples, span: span)
+                NetworkSection(detail: detail, samples: samples, span: span, long: long)
             case .gpu:
-                GPUSection(detail: detail, samples: samples, span: span)
+                GPUSection(detail: detail, samples: samples, span: span, long: long)
             case .disk:
-                DiskSection(detail: detail, samples: samples, span: span)
+                DiskSection(detail: detail, samples: samples, span: span, long: long)
             case .sensors:
                 SensorsSection(detail: detail)
             case .battery:
@@ -170,8 +176,8 @@ struct ModuleBar: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 200)
-            .help("すべてのグラフの表示期間")
+            .frame(width: 310)
+            .help("すべてのグラフの表示期間。24時間は1分ごと、7日は10分ごとの平均です")
         }
         .padding(.horizontal, 16)
         .frame(height: 44)

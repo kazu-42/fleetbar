@@ -127,6 +127,29 @@ public enum ConnectivityGrid {
         return Array(repeating: .none, count: count - recent.count) + recent
     }
 
+    /// The same from a long range's history buckets: a cell with a bucket
+    /// that has a round the host did not answer is failed, one whose
+    /// buckets' rounds were all answered answered, one without empty.
+    public static func cells(_ buckets: [HistoryBucket], span: ClosedRange<Date>, count: Int) -> [ConnectivityCell] {
+        guard count > 0 else { return [] }
+        var cells = Array(repeating: ConnectivityCell.none, count: count)
+        let length = span.upperBound.timeIntervalSince(span.lowerBound)
+        guard length > 0 else { return cells }
+        for bucket in buckets where bucket.rounds > 0 && bucket.end > span.lowerBound && bucket.start <= span.upperBound {
+            let first = max(0, Int(bucket.start.timeIntervalSince(span.lowerBound) / length * Double(count)))
+            let last = min(count - 1, Int((bucket.end.timeIntervalSince(span.lowerBound) - 0.001) / length * Double(count)))
+            guard first <= last else { continue }
+            for index in first ... last {
+                if bucket.answered < bucket.rounds {
+                    cells[index] = .failed
+                } else if cells[index] == .none {
+                    cells[index] = .answered
+                }
+            }
+        }
+        return cells
+    }
+
     /// `span` cut into `count` equal buckets, oldest first. A bucket with a
     /// failed round is failed, one with only answered rounds answered, and
     /// one without rounds empty; rounds outside `span` are left out.

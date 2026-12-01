@@ -48,6 +48,8 @@ public enum HistoryRange: Int, CaseIterable, Sendable, Identifiable {
     case fiveMinutes = 300
     case fifteenMinutes = 900
     case hour = 3_600
+    case day = 86_400
+    case week = 604_800
 
     public var id: Int { rawValue }
     public var seconds: TimeInterval { TimeInterval(rawValue) }
@@ -57,8 +59,24 @@ public enum HistoryRange: Int, CaseIterable, Sendable, Identifiable {
         case .fiveMinutes: "5分"
         case .fifteenMinutes: "15分"
         case .hour: "1時間"
+        case .day: "24時間"
+        case .week: "7日"
         }
     }
+
+    /// The buckets a range draws: none for the rounds themselves (up to an
+    /// hour), a minute's for a day, ten minutes' for a week.
+    public var tier: HistoryTier? {
+        switch self {
+        case .fiveMinutes, .fifteenMinutes, .hour: nil
+        case .day: .minute
+        case .week: .tenMinutes
+        }
+    }
+
+    /// The range has the rounds' process lists behind it: the leak check
+    /// and the change over the range need them.
+    public var hasProcessSamples: Bool { tier == nil }
 }
 
 /// One round in a host's history: the chart values, or only whether the
@@ -90,6 +108,11 @@ public struct HistorySample: Sendable, Equatable {
     /// Bytes per second over every disk.
     public var diskRead: Double?
     public var diskWrite: Double?
+    /// Temperatures by "chip/label", from a round that read them.
+    public var temperatures: [String: Double] = [:]
+    /// Seconds since the host's previous round, when it came in this run of
+    /// FleetBar and at most `HistorySeries.longestSpacing` before.
+    public var spacing: Double?
 
     public init(date: Date, answered: Bool, roundTrip: Double) {
         self.date = date
@@ -120,6 +143,37 @@ public struct HistorySample: Sendable, Equatable {
         gpuMemory = gpu?.memoryUsedBytes
         diskRead = reading.diskIO?.readBytesPerSecond
         diskWrite = reading.diskIO?.writeBytesPerSecond
+        for sensor in reading.temperatures {
+            temperatures[sensor.chip + "/" + sensor.label] = sensor.celsius
+        }
+    }
+
+    /// The values a bucket takes from this round.
+    public var bucketValues: [(HistorySeries, Double)] {
+        var values: [(HistorySeries, Double)] = []
+        func add(_ series: HistorySeries, _ value: Double?) {
+            if let value, value.isFinite { values.append((series, value)) }
+        }
+        add(.cpu, cpu)
+        add(.cpuUser, cpuUser)
+        add(.cpuSystem, cpuSystem)
+        add(.cpuIOWait, cpuIOWait)
+        add(.cpuNice, cpuNice)
+        add(.load1, load1)
+        add(.load5, load5)
+        add(.load15, load15)
+        add(.memoryUsed, memoryUsed)
+        add(.memoryTotal, memoryTotal)
+        add(.swapUsed, swapUsed)
+        add(.receive, receive)
+        add(.transmit, transmit)
+        add(.gpu, gpu)
+        add(.gpuMemory, gpuMemory)
+        add(.diskRead, diskRead)
+        add(.diskWrite, diskWrite)
+        if answered { add(.roundTrip, roundTrip) }
+        add(.roundSpacing, spacing)
+        return values
     }
 
     /// At most `maxPoints` samples for a chart: consecutive samples are
@@ -198,11 +252,14 @@ public struct InterfaceTotal: Sendable, Equatable {
 
 /// One host's rounds while the app runs, so charts have data the moment a
 /// detail window opens. Bounded: `capacity` rounds is an hour at the open
-/// interval (more while the popover is closed).
+/// interval (more while the popover is closed). Behind them, the same
+/// rounds in buckets: a minute's for a day and ten minutes' for a week,
+/// kept on disk by `HistoryStore` so a relaunch keeps them.
 public struct HostHistory: Sendable {
     public static let capacity = 1_200
 
     public private(set) var samples = RingBuffer<HistorySample>(capacity: capacity)
+    public private(set) var tracks: [BucketTrack] = HistoryTier.allCases.map(BucketTrack.init)
     public private(set) var processMemory = RingBuffer<ProcessMemorySample>(capacity: capacity)
     public private(set) var interfaceTotals: [String: InterfaceTotal] = [:]
     private var lastReading: Date?
@@ -210,8 +267,28 @@ public struct HostHistory: Sendable {
 
     public init() {}
 
-    public mutating func record(_ report: RoundReport) {
-        samples.append(HistorySample(report: report))
+    /// Keeps one round; returns the buckets it closed (or, for a round older
+    /// than the open buckets, the part it added), to be written to disk.
+    @discardableResult
+    public mutating func record(_ report: RoundReport) -> [HistoryBucket] {
+        var sample = HistorySample(report: report)
+        if let previous = samples.last?.date {
+            let spacing = sample.date.timeIntervalSince(previous)
+            if spacing > 0, spacing <= HistorySeries.longestSpacing {
+                sample.spacing = spacing
+            }
+        }
+        samples.append(sample)
+        var closed: [HistoryBucket] = []
+        let values = sample.bucketValues
+        for index in tracks.indices {
+            closed += tracks[index].add(date: sample.date, answered: sample.answered, values: values, sensors: sample.temperatures)
+        }
+        record(reading: report)
+        return closed
+    }
+
+    private mutating func record(reading report: RoundReport) {
         guard case let .reading(reading) = report.result else { return }
         // Rates times the time since the last reading: after a gap the
         // rates are averages over it, so the product is still the bytes.
@@ -238,6 +315,62 @@ public struct HostHistory: Sendable {
                 processMemory.append(ProcessMemorySample(date: table.date, residentBytes: resident))
             }
         }
+    }
+
+    // MARK: Buckets
+
+    public func track(_ tier: HistoryTier) -> BucketTrack {
+        tracks[index(tier)]
+    }
+
+    private func index(_ tier: HistoryTier) -> Int {
+        HistoryTier.allCases.firstIndex(of: tier) ?? 0
+    }
+
+    /// The buckets of `tier` over the last `seconds` before `now`.
+    public func buckets(_ tier: HistoryTier, seconds: TimeInterval, now: Date) -> [HistoryBucket] {
+        tracks[index(tier)].buckets(in: now.addingTimeInterval(-seconds) ... now)
+    }
+
+    /// Buckets read back from disk at launch: they add to what the rounds
+    /// since have put in.
+    public mutating func load(_ buckets: [HistoryBucket]) {
+        for bucket in buckets {
+            tracks[index(bucket.tier)].merge(bucket, policy: .combine)
+        }
+    }
+
+    /// Buckets from elsewhere, after the fact (a server's recorder): they
+    /// fill only the buckets FleetBar has no rounds of its own for. Returns
+    /// the ones taken, to be written to disk.
+    public mutating func backfill(_ buckets: [HistoryBucket]) -> [HistoryBucket] {
+        buckets.filter { tracks[index($0.tier)].merge($0, policy: .fillGaps) }
+    }
+
+    /// The open buckets, as they stand: written when the app quits, so a
+    /// relaunch keeps the minutes before it.
+    public var openBuckets: [HistoryBucket] {
+        tracks.compactMap(\.open)
+    }
+
+    /// The buckets a long range draws, oldest first: a week's ten minutes;
+    /// for a day the minutes, with a server recorder's ten minutes where no
+    /// minute of FleetBar's own covers them (drawn as such, never as
+    /// minutes). Empty for the ranges of rounds.
+    public func chartBuckets(_ range: HistoryRange, now: Date) -> [HistoryBucket] {
+        guard let tier = range.tier else { return [] }
+        let buckets = self.buckets(tier, seconds: range.seconds, now: now)
+        guard tier == .minute else { return buckets }
+        let recorded = self.buckets(.tenMinutes, seconds: range.seconds, now: now).filter { coarse in
+            coarse.source == .recorder && !buckets.contains { $0.start < coarse.end && $0.end > coarse.start }
+        }
+        guard !recorded.isEmpty else { return buckets }
+        return (buckets + recorded).sorted { $0.start < $1.start }
+    }
+
+    /// The end of the latest bucket of FleetBar's own rounds in `tier`.
+    public func latestRound(_ tier: HistoryTier) -> Date? {
+        tracks[index(tier)].latestRound
     }
 
     /// The samples of the last `range` before `now`, oldest first.

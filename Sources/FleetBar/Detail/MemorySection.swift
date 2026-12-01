@@ -11,38 +11,68 @@ struct MemorySection: View {
     let span: ClosedRange<Date>
     let range: HistoryRange
     let now: Date
+    /// 24 hours or 7 days: the buckets, drawn instead of the rounds.
+    var long: LongRangeHistory?
 
     var body: some View {
         let points = HistorySample.downsample(samples, maxPoints: chartPointLimit)
-        let findings = LeakDetector.analyze(detail.history.processMemory(in: range, now: now), range: range.seconds)
         VStack(alignment: .leading, spacing: 14) {
             if let reading = detail.reading {
                 PaneBox { dashboard(reading) }
             }
-            PaneSection(title: "使用率の履歴", note: "使用済みのメモリとスワップ。破線は物理メモリの大きさ") {
-                let total = detail.reading?.memoryTotalBytes ?? points.compactMap(\.memoryTotal).max() ?? 0
-                let scale = ChartScale.bytes(maximum: total)
-                HistoryChart(
-                    samples: points,
-                    range: span,
-                    series: [
-                        ChartSeries(name: "使用済み", color: StatsPalette.chart) { $0.memoryUsed },
-                        ChartSeries(name: "スワップ", color: StatsPalette.swap) { $0.swapUsed },
-                    ],
-                    yDomain: 0 ... max(total, 1),
-                    yTicks: scale.ticks.filter { $0 <= total },
-                    axisLabel: scale.label,
-                    valueLabel: Format.bytes,
-                    reference: total > 0 ? (total, "物理メモリ \(Format.shortBytes(total))") : nil
-                )
+            PaneSection(title: "使用率の履歴", note: "使用済みのメモリとスワップ。破線は物理メモリの大きさ" + (long.map { "。" + $0.legend } ?? "")) {
+                usageChart(points)
             }
-            suspects(findings)
-            ProcessTableView(
-                title: "上位プロセス",
-                table: detail.reading?.processTable,
-                order: .memory,
-                isLocal: detail.host.isLocal,
-                findings: findings
+            if range.hasProcessSamples {
+                let findings = LeakDetector.analyze(detail.history.processMemory(in: range, now: now), range: range.seconds)
+                suspects(findings)
+                ProcessTableView(
+                    title: "上位プロセス",
+                    table: detail.reading?.processTable,
+                    order: .memory,
+                    isLocal: detail.host.isLocal,
+                    findings: findings
+                )
+            } else {
+                LongRangeNote(title: "リークの疑いと上位プロセス", text: LongRangeHistory.processNote)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func usageChart(_ points: [HistorySample]) -> some View {
+        let total = detail.reading?.memoryTotalBytes
+            ?? (long.map { $0.buckets.compactMap { $0[.memoryTotal].map { Double($0.max) } }.max() } ?? points.compactMap(\.memoryTotal).max())
+            ?? 0
+        let scale = ChartScale.bytes(maximum: total)
+        let reference = total > 0 ? (total, "物理メモリ \(Format.shortBytes(total))") : nil
+        if let long {
+            BucketChart(
+                buckets: long.chart,
+                span: span,
+                series: [
+                    BucketSeries(name: "使用済み", color: StatsPalette.chart, series: .memoryUsed),
+                    BucketSeries(name: "スワップ", color: StatsPalette.swap, series: .swapUsed),
+                ],
+                yDomain: 0 ... max(total, 1),
+                yTicks: scale.ticks.filter { $0 <= total },
+                axisLabel: scale.label,
+                valueLabel: Format.bytes,
+                reference: reference
+            )
+        } else {
+            HistoryChart(
+                samples: points,
+                range: span,
+                series: [
+                    ChartSeries(name: "使用済み", color: StatsPalette.chart) { $0.memoryUsed },
+                    ChartSeries(name: "スワップ", color: StatsPalette.swap) { $0.swapUsed },
+                ],
+                yDomain: 0 ... max(total, 1),
+                yTicks: scale.ticks.filter { $0 <= total },
+                axisLabel: scale.label,
+                valueLabel: Format.bytes,
+                reference: reference
             )
         }
     }

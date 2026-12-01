@@ -6,19 +6,9 @@ import SwiftUI
 /// buckets, which keeps redrawing cheap.
 let chartPointLimit = 300
 
-/// Round-minute ticks for a time axis: every minute over 5 minutes, every
-/// 3 over 15, every 10 over an hour. Ticks too close to an edge are left
-/// out, where their labels would be cut. A label starts at its tick and
-/// runs to the right, so the right edge keeps a label's width free (a
-/// tenth of a pane's chart; a twentieth cut "21:49" to "21:…").
+/// Round-minute ticks for a time axis (`HistoryAxis.ticks`).
 func timeTicks(_ span: ClosedRange<Date>) -> [Date] {
-    let length = span.upperBound.timeIntervalSince(span.lowerBound)
-    guard length > 0 else { return [] }
-    let step: TimeInterval = length <= 360 ? 60 : (length <= 1_200 ? 180 : 600)
-    let first = (span.lowerBound.timeIntervalSinceReferenceDate / step).rounded(.up) * step
-    return stride(from: first, through: span.upperBound.timeIntervalSinceReferenceDate, by: step)
-        .map { Date(timeIntervalSinceReferenceDate: $0) }
-        .filter { $0.timeIntervalSince(span.lowerBound) > length * 0.03 && span.upperBound.timeIntervalSince($0) > length * 0.1 }
+    HistoryAxis.ticks(span)
 }
 
 /// One series of a history chart.

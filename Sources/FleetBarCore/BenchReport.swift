@@ -56,6 +56,8 @@ public struct BenchReport: Sendable, Equatable {
     /// The ssh master connections of the servers, summed; nil without any.
     public var masters: ResourceUsage?
     public var remotes: [Remote]
+    /// The history written over the window, to a scratch folder.
+    public var history: HistoryStore.Statistics?
 
     public init(
         mode: CLICommand.BenchMode,
@@ -68,7 +70,8 @@ public struct BenchReport: Sendable, Equatable {
         processesStarted: Int,
         hosts: [Host],
         masters: ResourceUsage? = nil,
-        remotes: [Remote] = []
+        remotes: [Remote] = [],
+        history: HistoryStore.Statistics? = nil
     ) {
         self.mode = mode
         self.openInterval = openInterval
@@ -81,6 +84,7 @@ public struct BenchReport: Sendable, Equatable {
         self.hosts = hosts
         self.masters = masters
         self.remotes = remotes
+        self.history = history
     }
 
     /// CPU time as a share of one core over the window.
@@ -128,6 +132,10 @@ public struct BenchReport: Sendable, Equatable {
                 String(format: "ssh masters CPU       %8.3f s  %7.3f%%, %.2f/s interrupt wake-ups", masters.ownSeconds, percent(masters.ownSeconds), perSecond(masters.interruptWakeups)),
                 String(format: "FleetBar and ssh      %8.3f s  %7.3f%%", usage.ownSeconds + usage.childSeconds + masters.ownSeconds, percent(usage.ownSeconds + usage.childSeconds + masters.ownSeconds)),
             ]
+        }
+        if let history {
+            let perWrite = history.writes > 0 ? String(format: ", %.0f µs per write", history.cpuSeconds / Double(history.writes) * 1e6) : ""
+            lines.append(String(format: "history written       %d writes, %d lines, %d bytes, %.3f ms CPU", history.writes, history.lines, history.bytes, history.cpuSeconds * 1000) + perWrite + " (a scratch folder)")
         }
         if !remotes.isEmpty {
             lines += ["", "remote CPU (the connection's sshd and everything under it)"]

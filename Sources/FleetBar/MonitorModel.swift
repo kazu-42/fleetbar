@@ -25,6 +25,9 @@ final class MonitorModel {
     /// The module a host's detail window turns to when it opens or comes
     /// forward, asked for by a section button in the popover.
     private(set) var requestedModules: [String: StatsModule] = [:]
+    /// The range a host's detail window turns to, asked for by
+    /// `--check-windows`.
+    private(set) var requestedRanges: [String: HistoryRange] = [:]
     /// hosts.json could not be read or written.
     private(set) var hostsError: String?
     private(set) var openInterval: Int
@@ -53,6 +56,16 @@ final class MonitorModel {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let controlDirectory: URL?
     @ObservationIgnored private let agentBundle = AgentBundle.app()
+    /// The hosts' minute and ten-minute history on disk; nil keeps it in
+    /// memory only (the tests).
+    @ObservationIgnored private let historyStore: HistoryStore?
+    /// Whether hosts.json has been applied once, after which histories of
+    /// hosts no longer in it are removed.
+    @ObservationIgnored private var historyPruned = false
+    /// The host list came from hosts.json itself, not from the default a
+    /// missing file gives: only a list someone wrote removes histories, so
+    /// a file that is gone for a moment (an editor saving it) deletes none.
+    @ObservationIgnored private var hostsListed = true
     @ObservationIgnored private var events: SystemEvents?
     @ObservationIgnored private var snapshotServer: SnapshotServer?
     /// `refresh` requests waiting for rounds to finish.
@@ -70,9 +83,10 @@ final class MonitorModel {
     /// `controlDirectory` and `agents` replace the app's own for `--bench`,
     /// which keeps its own ssh master connections and may run without the
     /// agents.
-    init(store: HostStore = HostStore(), defaults: UserDefaults = .standard, controlDirectory: URL?? = nil, agents: Bool? = nil) {
+    init(store: HostStore = HostStore(), defaults: UserDefaults = .standard, controlDirectory: URL?? = nil, agents: Bool? = nil, history: HistoryStore? = nil) {
         self.store = store
         self.defaults = defaults
+        historyStore = history
         agentsEnabled = agents ?? (defaults.object(forKey: Keys.agentsEnabled) as? Bool ?? true)
         fleetSharing = defaults.object(forKey: Keys.fleetSharing) as? Bool ?? true
         openInterval = RefreshPolicy.validated(
@@ -325,7 +339,8 @@ final class MonitorModel {
         // A worker removed while its round ran is gone; drop the result.
         guard let worker = workers.first(where: { $0.id == workerID }) else { return }
         let failuresBefore = worker.consecutiveFailures
-        worker.record(report)
+        let closed = worker.record(report)
+        historyStore?.append(closed, key: worker.historyKey)
         // Debug level costs nothing unless streamed: `log stream --level debug
         // --predicate 'subsystem == "local.fleetbar.FleetBar"'` shows the pace.
         logger.debug("Round \(String(describing: result.outcome), privacy: .public) for \(worker.host.name, privacy: .public), failures \(worker.consecutiveFailures), popover \(self.popoverOpen ? "open" : "closed", privacy: .public)")
@@ -354,6 +369,7 @@ final class MonitorModel {
         do {
             let hosts = try store.load()
             setHostsError(nil)
+            hostsListed = FileManager.default.fileExists(atPath: store.url.path)
             apply(hosts)
         } catch {
             setHostsError(describeHostsError(error))
@@ -384,6 +400,11 @@ final class MonitorModel {
 
     func isMonitored(_ name: String) -> Bool {
         workers.contains { $0.host.name == name }
+    }
+
+    /// A host's history as the model holds it.
+    func history(of name: String) -> HostHistory? {
+        workers.first { $0.host.name == name }?.history
     }
 
     /// Aliases from ~/.ssh/config that no card monitors yet.
@@ -429,19 +450,80 @@ final class MonitorModel {
     }
 
     private func apply(_ hosts: [HostEntry]) {
+        defer { pruneHistory(keeping: hosts) }
         guard hosts != workers.map(\.host) else { return }
+        var created: [HostWorker] = []
         let next = hosts.map { host in
-            workers.first { $0.host == host } ?? makeWorker(for: host)
+            workers.first { $0.host == host } ?? {
+                let worker = makeWorker(for: host)
+                created.append(worker)
+                return worker
+            }()
         }
-        for worker in workers where !next.contains(where: { $0 === worker }) {
+        let removed = workers.filter { worker in !next.contains { $0 === worker } }
+        for worker in removed {
             worker.stop()
             details[worker.host.name] = nil
+        }
+        // A renamed host keeps its history; a new one reads its own back.
+        for worker in created {
+            if let previous = removed.first(where: { $0.historyKey == worker.historyKey }) {
+                worker.adoptHistory(previous.history)
+            } else {
+                loadHistory(for: worker)
+            }
+        }
+        let keys = Set(next.map(\.historyKey))
+        for worker in removed where hostsListed && !keys.contains(worker.historyKey) {
+            historyStore?.remove(key: worker.historyKey)
         }
         workers = next
         for worker in workers where worker.lastOutcome == nil {
             kick(worker)
         }
         publishCards()
+    }
+
+    // MARK: - History on disk
+
+    /// Reads `worker`'s history back in the background and adds it to what
+    /// its rounds have put in since.
+    private func loadHistory(for worker: HostWorker) {
+        guard let historyStore else { return }
+        let key = worker.historyKey
+        let id = worker.id
+        Task.detached(priority: .utility) { [weak self] in
+            let buckets = historyStore.load(key: key, now: Date())
+            guard !buckets.isEmpty else { return }
+            await self?.history(buckets, loadedFor: id)
+        }
+    }
+
+    private func history(_ buckets: [HistoryBucket], loadedFor id: UUID) {
+        guard let worker = workers.first(where: { $0.id == id }) else { return }
+        worker.loadHistory(buckets)
+        logger.info("Read \(buckets.count) history buckets of \(worker.host.name, privacy: .public)")
+        if worker.detailVisible {
+            details[worker.host.name] = worker.detail
+        }
+    }
+
+    /// Once hosts.json has been read, the histories of hosts no longer in
+    /// it go.
+    private func pruneHistory(keeping hosts: [HostEntry]) {
+        guard !historyPruned, hostsListed, let historyStore else { return }
+        historyPruned = true
+        historyStore.prune(keeping: Set(hosts.map(HistoryStore.key(for:))))
+    }
+
+    /// The app is quitting: the buckets still open are written as they
+    /// stand, so the minutes before a relaunch are kept.
+    func saveHistoryForQuit() {
+        guard let historyStore else { return }
+        for worker in workers {
+            historyStore.append(worker.history.openBuckets, key: worker.historyKey)
+        }
+        historyStore.flush()
     }
 
     private func makeWorker(for host: HostEntry) -> HostWorker {
@@ -478,6 +560,16 @@ final class MonitorModel {
     /// The module asked for since the window last looked, once.
     func takeRequestedModule(host name: String) -> StatsModule? {
         requestedModules.removeValue(forKey: name)
+    }
+
+    /// Asks the host's detail window to show `range`.
+    func requestRange(_ range: HistoryRange, host name: String) {
+        requestedRanges[name] = range
+    }
+
+    /// The range asked for since the window last looked, once.
+    func takeRequestedRange(host name: String) -> HistoryRange? {
+        requestedRanges.removeValue(forKey: name)
     }
 
     private func publishCards() {

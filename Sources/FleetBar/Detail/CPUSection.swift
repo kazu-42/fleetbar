@@ -8,6 +8,8 @@ struct CPUSection: View {
     let detail: HostDetail
     let samples: [HistorySample]
     let span: ClosedRange<Date>
+    /// 24 hours or 7 days: the buckets, drawn instead of the rounds.
+    var long: LongRangeHistory?
 
     var body: some View {
         let points = HistorySample.downsample(samples, maxPoints: chartPointLimit)
@@ -15,45 +17,93 @@ struct CPUSection: View {
             if let reading = detail.reading {
                 PaneBox { dashboard(reading) }
             }
-            PaneSection(title: "使用率の履歴", note: "すべてのコアに対する割合（0〜100%）。ポインタを置くとシステムとユーザーの内訳が出ます") {
-                HistoryChart(
-                    samples: points,
-                    range: span,
-                    series: [ChartSeries(name: "使用率", color: StatsPalette.chart) { $0.cpu }],
-                    yDomain: 0 ... 100,
-                    yTicks: [0, 25, 50, 75, 100],
-                    axisLabel: { "\(Int($0))%" },
-                    valueLabel: { String(format: "%.1f%%", $0) },
-                    details: breakdown
-                )
+            PaneSection(title: "使用率の履歴", note: long.map { "すべてのコアに対する割合（0〜100%）。" + $0.legend } ?? "すべてのコアに対する割合（0〜100%）。ポインタを置くとシステムとユーザーの内訳が出ます") {
+                usageChart(points)
             }
             CoreBars(usage: detail.reading?.coreUsage ?? [], kinds: detail.reading?.coreKinds ?? [], date: detail.reading?.date)
-            PaneSection(title: "平均負荷の履歴", note: "1分・5分・15分の平均。破線はコア数で、超えると処理が待たされています") {
-                let cores = detail.reading?.cores
-                let peak = points.compactMap { [$0.load1, $0.load5, $0.load15].compactMap { $0 }.max() }.max() ?? 0
-                let scale = ChartScale.linear(maximum: max(peak, Double(cores ?? 1) * 1.1))
-                HistoryChart(
-                    samples: points,
-                    range: span,
-                    series: [
-                        ChartSeries(name: "1分", color: StatsPalette.user) { $0.load1 },
-                        ChartSeries(name: "5分", color: StatsPalette.wired) { $0.load5 },
-                        ChartSeries(name: "15分", color: StatsPalette.swap) { $0.load15 },
-                    ],
-                    style: .lines,
-                    yDomain: 0 ... scale.upperBound,
-                    yTicks: scale.ticks,
-                    axisLabel: scale.label,
-                    valueLabel: { String(format: "%.2f", $0) },
-                    reference: cores.map { (Double($0), "コア数 \($0)") },
-                    height: 150
-                )
+            PaneSection(title: "平均負荷の履歴", note: "1分・5分・15分の平均。破線はコア数で、超えると処理が待たされています" + (long.map { "。" + $0.legend } ?? "")) {
+                loadChart(points)
             }
-            ProcessTableView(
-                title: "上位プロセス",
-                table: detail.reading?.processTable,
-                order: .cpu,
-                isLocal: detail.host.isLocal
+            if long == nil {
+                ProcessTableView(
+                    title: "上位プロセス",
+                    table: detail.reading?.processTable,
+                    order: .cpu,
+                    isLocal: detail.host.isLocal
+                )
+            } else {
+                LongRangeNote(title: "上位プロセス", text: LongRangeHistory.processNote)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func usageChart(_ points: [HistorySample]) -> some View {
+        if let long {
+            BucketChart(
+                buckets: long.chart,
+                span: span,
+                series: [BucketSeries(name: "使用率", color: StatsPalette.chart, series: .cpu)],
+                yDomain: 0 ... 100,
+                yTicks: [0, 25, 50, 75, 100],
+                axisLabel: { "\(Int($0))%" },
+                valueLabel: { String(format: "%.1f%%", $0) },
+                details: bucketBreakdown
+            )
+        } else {
+            HistoryChart(
+                samples: points,
+                range: span,
+                series: [ChartSeries(name: "使用率", color: StatsPalette.chart) { $0.cpu }],
+                yDomain: 0 ... 100,
+                yTicks: [0, 25, 50, 75, 100],
+                axisLabel: { "\(Int($0))%" },
+                valueLabel: { String(format: "%.1f%%", $0) },
+                details: breakdown
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func loadChart(_ points: [HistorySample]) -> some View {
+        let cores = detail.reading?.cores
+        let reference = cores.map { (Double($0), "コア数 \($0)") }
+        if let long {
+            let peak = long.buckets.compactMap { bucket in [HistorySeries.load1, .load5, .load15].compactMap { bucket[$0].map { Double($0.max) } }.max() }.max() ?? 0
+            let scale = ChartScale.linear(maximum: max(peak, Double(cores ?? 1) * 1.1))
+            BucketChart(
+                buckets: long.chart,
+                span: span,
+                series: [
+                    BucketSeries(name: "1分", color: StatsPalette.user, series: .load1),
+                    BucketSeries(name: "5分", color: StatsPalette.wired, series: .load5),
+                    BucketSeries(name: "15分", color: StatsPalette.swap, series: .load15),
+                ],
+                yDomain: 0 ... scale.upperBound,
+                yTicks: scale.ticks,
+                axisLabel: scale.label,
+                valueLabel: { String(format: "%.2f", $0) },
+                reference: reference,
+                height: 150
+            )
+        } else {
+            let peak = points.compactMap { [$0.load1, $0.load5, $0.load15].compactMap { $0 }.max() }.max() ?? 0
+            let scale = ChartScale.linear(maximum: max(peak, Double(cores ?? 1) * 1.1))
+            HistoryChart(
+                samples: points,
+                range: span,
+                series: [
+                    ChartSeries(name: "1分", color: StatsPalette.user) { $0.load1 },
+                    ChartSeries(name: "5分", color: StatsPalette.wired) { $0.load5 },
+                    ChartSeries(name: "15分", color: StatsPalette.swap) { $0.load15 },
+                ],
+                style: .lines,
+                yDomain: 0 ... scale.upperBound,
+                yTicks: scale.ticks,
+                axisLabel: scale.label,
+                valueLabel: { String(format: "%.2f", $0) },
+                reference: reference,
+                height: 150
             )
         }
     }
@@ -85,6 +135,14 @@ struct CPUSection: View {
         if let user = sample.cpuUser { rows.append((StatsPalette.user, String(format: "ユーザー  %.1f%%", user))) }
         if let ioWait = sample.cpuIOWait { rows.append((StatsPalette.ioWait, String(format: "I/O 待ち  %.1f%%", ioWait))) }
         return rows
+    }
+
+    /// The parts of a bucket's mean.
+    private func bucketBreakdown(_ bucket: ChartBucket) -> [(color: Color, text: String)] {
+        let parts: [(HistorySeries, Color, String)] = [(.cpuSystem, StatsPalette.system, "システム"), (.cpuUser, StatsPalette.user, "ユーザー"), (.cpuIOWait, StatsPalette.ioWait, "I/O 待ち")]
+        return parts.compactMap { series, color, name in
+            bucket[series].map { (color, String(format: "%@  平均 %.1f%%", name, Double($0.mean))) }
+        }
     }
 }
 

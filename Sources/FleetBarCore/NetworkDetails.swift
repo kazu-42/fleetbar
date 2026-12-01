@@ -41,6 +41,20 @@ public struct LatencySummary: Sendable, Equatable {
         self.jitter = jitter
     }
 
+    /// Over a long range's buckets: the mean round trip of their answered
+    /// rounds; no jitter, which needs the rounds one after another.
+    public static func of(buckets: [HistoryBucket]) -> LatencySummary? {
+        var total = 0.0
+        var count = 0.0
+        for bucket in buckets {
+            guard let trip = bucket[.roundTrip] else { continue }
+            total += Double(trip.mean) * Double(trip.count)
+            count += Double(trip.count)
+        }
+        guard count > 0 else { return nil }
+        return LatencySummary(latency: total / count, jitter: nil)
+    }
+
     /// Over the answered rounds, oldest first; nil without any. A failed
     /// round breaks the chain, so a timeout does not count as jitter.
     public static func of(_ samples: [HistorySample]) -> LatencySummary? {

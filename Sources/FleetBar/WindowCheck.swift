@@ -155,7 +155,29 @@ enum WindowCheck {
             for entry in showing {
                 failed = checkPane(entry.window, host: entry.host, module: module, model: model, roundsBefore: rounds[entry.host] ?? 0) || failed
             }
-            await capturePanes(showing.map { (host: $0.host, window: $0.window) }, module: module, in: directory.appending(path: "detail"))
+            await capturePanes(showing.map { (host: $0.host, window: $0.window) }, name: module.rawValue, in: directory.appending(path: "detail"))
+        }
+
+        // The long ranges, drawn from the history buckets: the CPU pane
+        // over 24 hours and 7 days. A host with less history shows its
+        // gaps as gaps.
+        for range in [HistoryRange.day, .week] {
+            watchdog.arm("turning to \(range.label)", seconds: stepLimit)
+            let rounds = roundCounts(model)
+            for entry in windows {
+                model.requestModule(.cpu, host: entry.host)
+                model.requestRange(range, host: entry.host)
+            }
+            await waitForRounds(model, after: rounds, hosts: windows.map(\.host))
+            watchdog.arm("checking and capturing \(range.label)", seconds: stepLimit)
+            for entry in windows {
+                let turned = model.requestedRanges[entry.host] == nil
+                let buckets = model.details[entry.host]?.history.chartBuckets(range, now: Date()) ?? []
+                log("range \(entry.host) / \(range.label): \(buckets.count) buckets, \(buckets.filter { $0.source == .recorder }.count) from a recorder — \(turned ? "PASS" : "FAIL: did not turn to it")")
+                failed = !turned || failed
+                failed = checkPane(entry.window, host: entry.host, module: .cpu, model: model, roundsBefore: rounds[entry.host] ?? 0) || failed
+            }
+            await capturePanes(windows.map { (host: $0.host, window: $0.window) }, name: "cpu-\(range == .day ? "day" : "week")", in: directory.appending(path: "detail"))
         }
         watchdog.disarm()
         for (host, _, window) in windows {
@@ -426,7 +448,7 @@ enum WindowCheck {
     }
 
     /// Every window's pane in light and in dark, page by page from the top.
-    private static func capturePanes(_ windows: [(host: String, window: NSWindow)], module: StatsModule, in directory: URL) async {
+    private static func capturePanes(_ windows: [(host: String, window: NSWindow)], name: String, in directory: URL) async {
         let original = NSApp.appearance
         defer { NSApp.appearance = original }
         for (suffix, appearance) in appearances {
@@ -434,13 +456,13 @@ enum WindowCheck {
             try? await Task.sleep(for: .milliseconds(800))
             for (host, window) in windows {
                 guard let pane = paneScrollView(in: window) else {
-                    save(window, to: directory.appending(path: "\(slug(host))-\(module.rawValue)-\(suffix).png"))
+                    save(window, to: directory.appending(path: "\(slug(host))-\(name)-\(suffix).png"))
                     continue
                 }
                 for (page, offset) in pageOffsets(pane).enumerated() {
                     scroll(pane, toOffset: offset)
                     try? await Task.sleep(for: .milliseconds(300))
-                    save(window, to: directory.appending(path: "\(slug(host))-\(module.rawValue)-\(suffix)-\(page + 1).png"))
+                    save(window, to: directory.appending(path: "\(slug(host))-\(name)-\(suffix)-\(page + 1).png"))
                 }
                 scroll(pane, toOffset: 0)
             }

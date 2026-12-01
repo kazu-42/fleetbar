@@ -47,6 +47,19 @@ enum Screenshots {
             )
             written.append(write(view, width: 960, to: directory.appending(path: "detail-\(module.rawValue).png")))
         }
+        // The long ranges, drawn from the buckets.
+        let long: [(StatsModule, SampleHost, HistoryRange)] = [(.cpu, mac, .day), (.cpu, mac, .week), (.network, server, .day)]
+        for (module, host, range) in long {
+            let view = HostDetailView(
+                detail: host.detail,
+                module: .constant(module),
+                range: .constant(range),
+                now: now,
+                scrollable: false
+            )
+            let name = "detail-\(module.rawValue)-\(range == .day ? "day" : "week").png"
+            written.append(write(view, width: 960, to: directory.appending(path: name)))
+        }
         for path in written.compactMap(\.self) {
             print(path)
         }
@@ -323,6 +336,16 @@ struct SampleHost {
             reading!.processIO = processIO
             history.record(RoundReport(result: .reading(reading!), started: date.addingTimeInterval(-trip), duration: trip))
         }
+        history.load(longHistory(
+            before: now.addingTimeInterval(Double(1 - rounds) * 3),
+            now: now,
+            seed: seed,
+            cores: cores,
+            memoryTotal: memoryTotal,
+            local: host.isLocal,
+            linux: kernel == "Linux",
+            gpu: !gpus.isEmpty
+        ))
         let recent = history.samples.suffix(HostWorker.historyLength * 2).filter { $0.cpu != nil }.suffix(HostWorker.historyLength)
         let card = HostCard(
             host: host,
@@ -352,6 +375,76 @@ struct SampleHost {
             agentStatus: host.isLocal ? nil : (agent ?? .off)
         )
         return SampleHost(card: card, detail: detail)
+    }
+
+    /// A week of ten-minute buckets and a day of minutes before the hour of
+    /// rounds, for the long ranges, with the stretches a real history has:
+    /// the Mac asleep every night, a day it was off, FleetBar quit for a
+    /// while and, for a server, half an hour without an answer. The GPU
+    /// and the disks are read only while a window is open, so they have
+    /// values for half an hour in every six.
+    private static func longHistory(
+        before first: Date,
+        now: Date,
+        seed: UInt64,
+        cores: Int,
+        memoryTotal: Double,
+        local: Bool,
+        linux: Bool,
+        gpu: Bool
+    ) -> [HistoryBucket] {
+        var wobble = Wobble(state: seed ^ 0x9E37_79B9)
+        var buckets: [HistoryBucket] = []
+        for tier in HistoryTier.allCases {
+            let end = tier.start(of: first)
+            var start = tier.start(of: now.addingTimeInterval(-tier.retention))
+            let rounds = Int(tier.duration / 10)
+            while start < end {
+                defer { start = start.addingTimeInterval(tier.duration) }
+                let ago = now.timeIntervalSince(start)
+                let night = ago.truncatingRemainder(dividingBy: 86_400)
+                if night > 13.5 * 3_600, night < 20 * 3_600 { continue }
+                if ago > 4 * 86_400, ago < 5 * 86_400 { continue }
+                if ago > 5.2 * 3_600, ago < 6 * 3_600 { continue }
+                let unanswered = !local && ago > 8.5 * 3_600 && ago < 9 * 3_600
+                let windowOpen = ago.truncatingRemainder(dividingBy: 6 * 3_600) < 1_800
+                var bucket = HistoryBucket(start: start, tier: tier)
+                for round in 0 ..< rounds {
+                    guard !unanswered else {
+                        bucket.add(answered: false, values: [])
+                        continue
+                    }
+                    let t = start.timeIntervalSince1970 + Double(round) * 10
+                    let phase = (86_400 - night) / 86_400 * 2 * Double.pi
+                    let burst = Int(t / 600) % 23 == 0 ? 45.0 : 0
+                    let cpu = min(100, max(1, 20 + 14 * sin(phase) + 6 * sin(t / 1_300) + wobble.next() * 14 + burst * wobble.next()))
+                    var values: [(HistorySeries, Double)] = [
+                        (.cpu, cpu), (.cpuUser, cpu * 0.64), (.cpuSystem, cpu * 0.27),
+                        (.load1, cpu / 100 * Double(cores) * (0.8 + wobble.next() * 0.3)),
+                        (.load5, cpu / 100 * Double(cores) * 0.8), (.load15, cpu / 100 * Double(cores) * 0.7),
+                        (.memoryUsed, memoryTotal * (0.44 + 0.05 * sin(phase / 2)) + wobble.next() * 0.3e9),
+                        (.memoryTotal, memoryTotal), (.swapUsed, 0.6 * 1_073_741_824),
+                        (.receive, max(0, 2_400_000 + 1_700_000 * sin(phase * 3) + wobble.next() * 1_500_000 + burst * 120_000)),
+                        (.transmit, max(0, 600_000 + 300_000 * sin(phase * 2) + wobble.next() * 300_000)),
+                        (.roundTrip, (local ? 0.004 : 0.17) + wobble.next() * (local ? 0.004 : 0.09) + (round % 61 == 7 ? (local ? 0.01 : 0.6) : 0)),
+                    ]
+                    if linux {
+                        values.append((.cpuIOWait, cpu * 0.09))
+                    }
+                    if windowOpen {
+                        values.append((.diskRead, max(0, 1_300_000 + 1_000_000 * sin(t / 700) + wobble.next() * 600_000 + burst * 300_000)))
+                        values.append((.diskWrite, max(0, 650_000 + 400_000 * sin(t / 550) + wobble.next() * 300_000)))
+                        if gpu {
+                            values.append((.gpu, min(100, max(0, 14 + 10 * sin(t / 500) + wobble.next() * 8))))
+                            values.append((.gpuMemory, 1.4e9 + wobble.next() * 0.2e9))
+                        }
+                    }
+                    bucket.add(answered: true, values: values)
+                }
+                buckets.append(bucket)
+            }
+        }
+        return buckets
     }
 
     private static func commandLine(for name: String) -> String {

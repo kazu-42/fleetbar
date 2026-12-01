@@ -30,7 +30,10 @@ enum Bench {
         }
         let connections = BenchConnections()
         defer { connections.remove() }
-        let model = MonitorModel(store: store, defaults: appDefaults, controlDirectory: .some(connections.directory), agents: agents)
+        // The history as the app keeps it, in a folder of the bench's own:
+        // the app's own history would count the bench's rounds twice.
+        let history = HistoryStore(directory: connections.directory.appending(path: "history", directoryHint: .isDirectory))
+        let model = MonitorModel(store: store, defaults: appDefaults, controlDirectory: .some(connections.directory), agents: agents, history: history)
         let clock = ContinuousClock()
         let warmupStart = clock.now
         var detailHost: String?
@@ -57,6 +60,8 @@ enum Bench {
         }
 
         model.resetRoundCounts()
+        history.flush()
+        let historyBefore = history.statistics
         let launchesBefore = ProcessRunner.launchCount
         let liveBefore = ResourceUsage.liveChildren()
         guard let before = ResourceUsage.current() else { return unreadable() }
@@ -67,7 +72,13 @@ enum Bench {
         let counts = model.roundCounts
         await model.stopSampling()
         let window = clock.now - start
+        history.flush()
         guard let after = ResourceUsage.current() else { return unreadable() }
+        var written = history.statistics
+        written.writes -= historyBefore.writes
+        written.lines -= historyBefore.lines
+        written.bytes -= historyBefore.bytes
+        written.cpuSeconds -= historyBefore.cpuSeconds
         let launches = ProcessRunner.launchCount - launchesBefore
 
         var masters: ResourceUsage?
@@ -126,7 +137,8 @@ enum Bench {
                 )
             },
             masters: masters,
-            remotes: remotes
+            remotes: remotes,
+            history: written
         )
         print(report.text)
         for server in servers {

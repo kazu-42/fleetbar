@@ -156,7 +156,12 @@ final class HostWorker {
         await loop.value
     }
 
-    func record(_ report: RoundReport) {
+    /// Where this host's history is kept on disk: its ssh destination.
+    var historyKey: String { HistoryStore.key(for: host) }
+
+    /// Keeps the round; returns the history buckets it closed, to write.
+    @discardableResult
+    func record(_ report: RoundReport) -> [HistoryBucket] {
         inFlight = false
         lastFinished = .now
         lastAttempt = Date()
@@ -166,7 +171,7 @@ final class HostWorker {
         previousOutcome = lastOutcome
         lastOutcome = report.result.outcome
         counts.rounds += 1
-        history.record(report)
+        let closed = history.record(report)
         switch report.result {
         case let .reading(reading):
             counts.readings += 1
@@ -179,6 +184,23 @@ final class HostWorker {
             counts.failures += 1
             consecutiveFailures += 1
         }
+        return closed
+    }
+
+    /// The history read back from disk at launch.
+    func loadHistory(_ buckets: [HistoryBucket]) {
+        history.load(buckets)
+    }
+
+    /// The history of the worker this one replaces (the same host renamed).
+    func adoptHistory(_ history: HostHistory) {
+        self.history = history
+    }
+
+    /// Buckets a server's recorder kept while FleetBar did not read it;
+    /// returns the ones taken, to write.
+    func backfillHistory(_ buckets: [HistoryBucket]) -> [HistoryBucket] {
+        history.backfill(buckets)
     }
 
     func resetCounts() {

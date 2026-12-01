@@ -434,8 +434,10 @@ the channel the Mac started.
   server itself comes from a reading fleetbar takes there and then (two of
   the agent's rounds 0.1 s apart, `"source": "self"`), so it is right even
   when the snapshot is old. Only what placement needs travels: no process
-  list, no address, no ssh destination, no `memory.usedBytes`; `--procs`
-  lists the server's own processes.
+  list, no address, no ssh destination, no `memory.usedBytes`, no history;
+  `--procs` lists the server's own processes. The history behind the
+  detail window's 24-hour and 7-day charts stays on the Mac: neither the
+  snapshot nor the line to the servers carries it.
 - **Without the Mac.** No stream runs (FleetBar quit, the host was removed,
   the connection dropped), or the stream has had no line for three of the
   Mac's rounds and 15 s (asleep or away). `status`, `pick` and `hosts` then

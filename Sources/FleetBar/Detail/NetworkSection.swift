@@ -8,6 +8,8 @@ struct NetworkSection: View {
     let detail: HostDetail
     let samples: [HistorySample]
     let span: ClosedRange<Date>
+    /// 24 hours or 7 days: the buckets, drawn instead of the rounds.
+    var long: LongRangeHistory?
 
     var body: some View {
         let points = HistorySample.downsample(samples, maxPoints: chartPointLimit)
@@ -15,15 +17,28 @@ struct NetworkSection: View {
             if let reading = detail.reading {
                 PaneBox { NetworkDashboard(reading: reading) }
             }
-            PaneSection(title: "使用率の履歴", note: "物理インターフェースの合計。上が送信、下が受信で、それぞれの最大に合わせた目盛りです") {
-                MirroredRateChart(
-                    samples: points,
-                    range: span,
-                    upper: ("送信", StatsPalette.upload, { $0.transmit }),
-                    lower: ("受信", StatsPalette.download, { $0.receive })
-                )
+            PaneSection(title: "使用率の履歴", note: "物理インターフェースの合計。上が送信、下が受信で、それぞれの最大に合わせた目盛りです" + (long.map { "。" + $0.legend } ?? "")) {
+                if let long {
+                    BucketMirroredChart(
+                        buckets: long.chart,
+                        span: span,
+                        upper: ("送信", StatsPalette.upload, .transmit),
+                        lower: ("受信", StatsPalette.download, .receive)
+                    )
+                } else {
+                    MirroredRateChart(
+                        samples: points,
+                        range: span,
+                        upper: ("送信", StatsPalette.upload, { $0.transmit }),
+                        lower: ("受信", StatsPalette.download, { $0.receive })
+                    )
+                }
             }
-            ConnectionHistory(samples: samples, span: span, isLocal: detail.host.isLocal)
+            if let long {
+                LongConnectionHistory(buckets: long.rounds, chart: long.chart.filter { $0.source == .rounds }, span: span, isLocal: detail.host.isLocal, legend: long.legend)
+            } else {
+                ConnectionHistory(samples: samples, span: span, isLocal: detail.host.isLocal)
+            }
             details
             interfaces
         }
@@ -41,12 +56,16 @@ struct NetworkSection: View {
         }
         let rows = Figures.interface(
             detail.reading,
-            latency: LatencySummary.of(samples),
+            latency: long.map { LatencySummary.of(buckets: $0.rounds) } ?? LatencySummary.of(samples),
             isLocal: detail.host.isLocal
         )
         return PaneSection(
             title: "詳細",
-            note: detail.host.isLocal ? "外部のサービスに問い合わせる公開 IP は表示しません" : "レイテンシとジッターはこの期間のラウンドの往復時間から（外部のサービスには問い合わせません）"
+            note: detail.host.isLocal
+                ? "外部のサービスに問い合わせる公開 IP は表示しません"
+                : (long == nil
+                    ? "レイテンシとジッターはこの期間のラウンドの往復時間から（外部のサービスには問い合わせません）"
+                    : "レイテンシはこの期間のラウンドの往復時間の平均から（外部のサービスには問い合わせません）。ジッターは続けて読んだラウンドから求めるので、1時間以下の期間で表示します")
         ) {
             HStack(alignment: .top, spacing: 28) {
                 VStack(spacing: 0) {
@@ -215,5 +234,58 @@ struct ConnectionHistory: View {
 
     static func milliseconds(_ seconds: Double) -> String {
         String(format: "%.0f ms", seconds * 1_000)
+    }
+}
+
+/// The connection history over a long range, from FleetBar's own buckets
+/// (a server recorder's say nothing about reaching the server): each cell
+/// of the grid is failed when a round in it went unanswered, and the round
+/// trip is drawn as each bucket's mean with its least and most.
+struct LongConnectionHistory: View {
+    let buckets: [HistoryBucket]
+    /// The same merged for the chart.
+    let chart: [ChartBucket]
+    let span: ClosedRange<Date>
+    let isLocal: Bool
+    let legend: String
+
+    var body: some View {
+        let rounds = buckets.reduce(0) { $0 + $1.rounds }
+        let failures = buckets.reduce(0) { $0 + $1.rounds - $1.answered }
+        let mean = LatencySummary.of(buckets: buckets)?.latency ?? 0
+        let slowest = buckets.compactMap { $0[.roundTrip].map { Double($0.max) } }.max() ?? 0
+        let scale = ChartScale.linear(maximum: slowest * 1_000, unit: "ms", floor: 10)
+        let cell = span.upperBound.timeIntervalSince(span.lowerBound) / Double(ConnectionHistory.gridColumns * 3)
+        PaneSection(
+            title: "接続の履歴",
+            note: isLocal
+                ? "このMacはローカルで読むので失敗しません。所要時間はラウンドの処理時間です。" + legend
+                : "ひとマスが約\(Int((cell / 60).rounded()))分。緑は応答、赤は応答なしのラウンドを含み、灰色はデータのない時間です"
+        ) {
+            ConnectivityGridView(cells: ConnectivityGrid.cells(buckets, span: span, count: ConnectionHistory.gridColumns * 3))
+                .frame(height: 22)
+            HStack(alignment: .top, spacing: 28) {
+                VStack(spacing: 0) {
+                    StatsRow(label: "この期間のラウンド", value: "\(rounds) 回")
+                    StatsRow(label: "応答なし", value: "\(failures) 回")
+                }
+                .frame(maxWidth: 300)
+                VStack(spacing: 0) {
+                    StatsRow(label: isLocal ? "処理時間（平均）" : "往復時間（平均）", value: ConnectionHistory.milliseconds(mean))
+                    StatsRow(label: isLocal ? "処理時間（最長）" : "往復時間（最長）", value: ConnectionHistory.milliseconds(slowest))
+                }
+                .frame(maxWidth: 300)
+            }
+            BucketChart(
+                buckets: chart,
+                span: span,
+                series: [BucketSeries(name: isLocal ? "処理時間" : "往復時間", color: StatsPalette.performance, series: .roundTrip, scale: 1_000)],
+                yDomain: 0 ... scale.upperBound,
+                yTicks: scale.ticks,
+                axisLabel: scale.label,
+                valueLabel: { String(format: "%.0f ms", $0) },
+                height: 130
+            )
+        }
     }
 }

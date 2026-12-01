@@ -8,6 +8,8 @@ struct GPUSection: View {
     let detail: HostDetail
     let samples: [HistorySample]
     let span: ClosedRange<Date>
+    /// 24 hours or 7 days: the buckets, drawn instead of the rounds.
+    var long: LongRangeHistory?
 
     var body: some View {
         let gpus = detail.reading?.gpus ?? []
@@ -23,19 +25,48 @@ struct GPUSection: View {
                 ForEach(gpus) { gpu in
                     PaneBox { GPUDashboard(gpu: gpu) }
                 }
-                PaneSection(title: "使用率の履歴", note: "詳細ウィンドウかポップオーバーを開いている間だけ計測します（0〜100%）") {
-                    HistoryChart(
-                        samples: points,
-                        range: span,
-                        series: [ChartSeries(name: "使用率", color: StatsPalette.chart) { $0.gpu }],
-                        yDomain: 0 ... 100,
-                        yTicks: [0, 25, 50, 75, 100],
-                        axisLabel: { "\(Int($0))%" },
-                        valueLabel: { String(format: "%.0f%%", $0) }
-                    )
+                PaneSection(title: "使用率の履歴", note: "詳細ウィンドウかポップオーバーを開いている間だけ計測します（0〜100%）" + (long.map { "。" + $0.legend } ?? "")) {
+                    if let long {
+                        BucketChart(
+                            buckets: long.chart,
+                            span: span,
+                            series: [BucketSeries(name: "使用率", color: StatsPalette.chart, series: .gpu)],
+                            yDomain: 0 ... 100,
+                            yTicks: [0, 25, 50, 75, 100],
+                            axisLabel: { "\(Int($0))%" },
+                            valueLabel: { String(format: "%.0f%%", $0) }
+                        )
+                    } else {
+                        HistoryChart(
+                            samples: points,
+                            range: span,
+                            series: [ChartSeries(name: "使用率", color: StatsPalette.chart) { $0.gpu }],
+                            yDomain: 0 ... 100,
+                            yTicks: [0, 25, 50, 75, 100],
+                            axisLabel: { "\(Int($0))%" },
+                            valueLabel: { String(format: "%.0f%%", $0) }
+                        )
+                    }
                 }
-                if points.contains(where: { $0.gpuMemory != nil }) {
-                    PaneSection(title: "メモリの履歴", note: gpus.first?.vendor == .apple ? "Apple silicon は統合メモリのうち GPU が使っている量" : "GPU のメモリのうち使用中の量") {
+                if let long {
+                    let peak = long.buckets.compactMap { $0[.gpuMemory].map { Double($0.max) } }.max()
+                    if let peak {
+                        let scale = ChartScale.bytes(maximum: peak)
+                        PaneSection(title: "メモリの履歴", note: memoryNote + "。" + long.legend) {
+                            BucketChart(
+                                buckets: long.chart,
+                                span: span,
+                                series: [BucketSeries(name: "使用中", color: StatsPalette.compressed, series: .gpuMemory)],
+                                yDomain: 0 ... scale.upperBound,
+                                yTicks: scale.ticks,
+                                axisLabel: scale.label,
+                                valueLabel: Format.bytes,
+                                height: 140
+                            )
+                        }
+                    }
+                } else if points.contains(where: { $0.gpuMemory != nil }) {
+                    PaneSection(title: "メモリの履歴", note: memoryNote) {
                         let peak = points.compactMap(\.gpuMemory).max() ?? 0
                         let scale = ChartScale.bytes(maximum: peak)
                         HistoryChart(
@@ -52,6 +83,10 @@ struct GPUSection: View {
                 }
             }
         }
+    }
+
+    private var memoryNote: String {
+        detail.reading?.gpus.first?.vendor == .apple ? "Apple silicon は統合メモリのうち GPU が使っている量" : "GPU のメモリのうち使用中の量"
     }
 
     private var noDataReason: String {
@@ -90,6 +125,8 @@ struct DiskSection: View {
     let detail: HostDetail
     let samples: [HistorySample]
     let span: ClosedRange<Date>
+    /// 24 hours or 7 days: the buckets, drawn instead of the rounds.
+    var long: LongRangeHistory?
 
     var body: some View {
         let disks = detail.reading?.disks ?? []
@@ -108,8 +145,20 @@ struct DiskSection: View {
                     .frame(height: 70)
                 }
             }
-            if points.contains(where: { $0.diskRead != nil || $0.diskWrite != nil }) {
-                PaneSection(title: "読み書きの履歴", note: "すべてのディスクの合計。上が書き込み、下が読み込みで、それぞれの最大に合わせた目盛りです。ポップオーバーか詳細ウィンドウを開いている間だけ計測します") {
+            let note = "すべてのディスクの合計。上が書き込み、下が読み込みで、それぞれの最大に合わせた目盛りです。ポップオーバーか詳細ウィンドウを開いている間だけ計測します"
+            if let long {
+                if long.buckets.contains(where: { $0[.diskRead] != nil || $0[.diskWrite] != nil }) {
+                    PaneSection(title: "読み書きの履歴", note: note + "。" + long.legend) {
+                        BucketMirroredChart(
+                            buckets: long.chart,
+                            span: span,
+                            upper: ("書き込み", StatsPalette.write, .diskWrite),
+                            lower: ("読み込み", StatsPalette.read, .diskRead)
+                        )
+                    }
+                }
+            } else if points.contains(where: { $0.diskRead != nil || $0.diskWrite != nil }) {
+                PaneSection(title: "読み書きの履歴", note: note) {
                     MirroredRateChart(
                         samples: points,
                         range: span,
@@ -119,7 +168,11 @@ struct DiskSection: View {
                 }
             }
             if let processes = detail.reading?.processIO, !processes.isEmpty || DiskSection.readsProcessIO(detail) {
-                ProcessIOTable(processes: processes)
+                if long == nil {
+                    ProcessIOTable(processes: processes)
+                } else {
+                    LongRangeNote(title: "プロセスごとの読み書き（自分のプロセス）", text: LongRangeHistory.processNote)
+                }
             }
             PaneSection(title: "ボリューム", note: "擬似ファイルシステムと macOS のシステムボリュームは除外") {
                 if disks.isEmpty {

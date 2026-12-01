@@ -8,7 +8,10 @@ struct FleetBarApp: App {
     @State private var model: MonitorModel
 
     init() {
-        let model = MonitorModel()
+        // A --check-windows run beside the app shows the app's history and
+        // adds none of its own to it.
+        let history = HistoryStore(mode: WindowCheck.directory == nil ? .write : .readOnly)
+        let model = MonitorModel(history: history)
         model.start()
         WindowCheck.model = model
         // The CLI's snapshots come from the app the person runs, not from
@@ -49,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated {
             Self.model?.stopServingSnapshots()
+            Self.model?.saveHistoryForQuit()
         }
     }
 
