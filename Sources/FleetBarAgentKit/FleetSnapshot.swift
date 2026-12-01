@@ -79,26 +79,31 @@ public struct FleetSnapshot: Codable, Sendable, Equatable {
             public var state: String
             /// The agent version it runs.
             public var version: String?
-            /// Seconds since its newest bucket was complete; absent before
-            /// the first.
+            /// Seconds from its newest ten-minute bucket's end to now; absent
+            /// before the first. It grows between FleetBar's checks (on
+            /// connect, once the ten minutes after are over, then hourly),
+            /// so read it with `checkedAgeSeconds`.
             public var newestAgeSeconds: Double?
+            /// Seconds since FleetBar last heard from the recorder.
+            public var checkedAgeSeconds: Double?
             /// Why it could not be installed or started.
             public var problem: String?
 
-            public init(state: String, version: String? = nil, newestAgeSeconds: Double? = nil, problem: String? = nil) {
+            public init(state: String, version: String? = nil, newestAgeSeconds: Double? = nil, checkedAgeSeconds: Double? = nil, problem: String? = nil) {
                 self.state = state
                 self.version = version
                 self.newestAgeSeconds = newestAgeSeconds
+                self.checkedAgeSeconds = checkedAgeSeconds
                 self.problem = problem
             }
 
-            /// From what the recorder says about itself; nil when it did not
-            /// answer.
-            public init(running status: RecorderStatus, now: Date) {
+            /// From what the recorder said about itself at `checked`.
+            public init(running status: RecorderStatus, checked: Date, now: Date) {
                 self.init(
                     state: "running",
                     version: status.version,
-                    newestAgeSeconds: status.newest.map { max(0, now.timeIntervalSince1970 - Double($0) - 600).rounded() }
+                    newestAgeSeconds: status.newest.map { max(0, now.timeIntervalSince1970 - Double($0) - 600).rounded() },
+                    checkedAgeSeconds: max(0, now.timeIntervalSince(checked)).rounded()
                 )
             }
         }

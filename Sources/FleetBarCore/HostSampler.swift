@@ -50,7 +50,7 @@ public struct RecorderState: Sendable, Equatable {
     /// What the recorder said about itself when FleetBar last asked; nil
     /// when it did not answer.
     public var status: RecorderStatus?
-    /// When FleetBar last asked.
+    /// When FleetBar last heard from the recorder (its `status`).
     public var checked: Date?
 
     public init(service: Service, status: RecorderStatus? = nil, checked: Date? = nil) {
@@ -63,7 +63,11 @@ public struct RecorderState: Sendable, Equatable {
     public func snapshot(now: Date) -> FleetSnapshot.Agent.Recorder {
         switch service {
         case .running:
-            status.map { FleetSnapshot.Agent.Recorder(running: $0, now: now) } ?? FleetSnapshot.Agent.Recorder(state: "running")
+            if let status, let checked {
+                FleetSnapshot.Agent.Recorder(running: status, checked: checked, now: now)
+            } else {
+                FleetSnapshot.Agent.Recorder(state: "running")
+            }
         case .stopped: FleetSnapshot.Agent.Recorder(state: "stopped")
         case .off: FleetSnapshot.Agent.Recorder(state: "off")
         case .unsupported: FleetSnapshot.Agent.Recorder(state: "unsupported")

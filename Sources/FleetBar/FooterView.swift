@@ -144,22 +144,34 @@ struct AgentSettings: View {
     }
 }
 
-/// A server's recorder, in words.
+/// A server's recorder, in words. FleetBar hears from it on connect, once
+/// the ten minutes after are over, then hourly: the line gives the times of
+/// what it last heard, which stay true between, rather than an age that
+/// would keep growing until the next check.
 enum RecorderLine {
-    static func text(_ state: RecorderState?, agentInUse: Bool, now: Date) -> String {
+    static func text(_ state: RecorderState?, agentInUse: Bool, now: Date, calendar: Calendar = .current) -> String {
         guard let state else { return agentInUse ? "確認中" : "—" }
         switch state.service {
         case .running:
-            guard let status = state.status else { return "記録中" }
-            guard let newest = status.newest else { return "記録中（\(status.version)・まだ記録なし）" }
-            // A bucket is written once its ten minutes are over.
-            let age = max(0, now.timeIntervalSince(Date(timeIntervalSince1970: TimeInterval(newest) + 600)))
-            return "記録中（\(status.version)・最後の記録 \(Format.uptime(age))前）"
+            guard let status = state.status, let checked = state.checked else { return "記録中" }
+            let asked = clock(checked, now: now, calendar: calendar)
+            guard let newest = status.newest else { return "記録中（\(status.version)・まだ記録なし、\(asked) に確認）" }
+            // A bucket is complete once its ten minutes are over (a test's
+            // short interval writes the one still filling: up to the check).
+            let recorded = min(Date(timeIntervalSince1970: TimeInterval(newest) + 600), checked)
+            return "記録中（\(status.version)・\(clock(recorded, now: now, calendar: calendar)) まで記録、\(asked) に確認）"
         case .stopped: return "止まっています"
         case .off: return "オフ（記録を削除済み）"
         case .unsupported: return "このサーバーでは使えません"
         case let .failed(reason): return "失敗: \(reason)"
         }
+    }
+
+    /// "15:30", or "11/30 15:30" on another day than `now`.
+    static func clock(_ date: Date, now: Date, calendar: Calendar) -> String {
+        let parts = calendar.dateComponents([.month, .day, .hour, .minute], from: date)
+        let time = String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+        return calendar.isDate(date, inSameDayAs: now) ? time : "\(parts.month ?? 0)/\(parts.day ?? 0) \(time)"
     }
 
     static func isProblem(_ state: RecorderState?) -> Bool {
@@ -170,8 +182,7 @@ enum RecorderLine {
     }
 
     static func help(_ state: RecorderState?) -> String {
-        guard let checked = state?.checked else { return "サーバーの記録サービスの状態" }
-        return "サーバーの記録サービスの状態（\(checked.formatted(StatsFormat.time)) に確認）"
+        "サーバーの記録サービスがいつまで記録していたかと、FleetBar がそれを確かめた時刻。FleetBar はつながった時、その10分が終わった後、以後1時間ごとに確かめます。"
     }
 }
 

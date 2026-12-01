@@ -616,6 +616,31 @@ final class FakeFallback: HostSampler {
         #expect(host.state.withLock { $0.scripts.last } == RecorderUnit.disableScript(.linux))
     }
 
+    @Test func theCheckTimeIsWhenTheRecorderItselfLastAnswered() async throws {
+        installCurrent()
+        let status = RecorderStatus(version: AgentProtocol.version, interval: 600, newest: Int64(Self.noon.timeIntervalSince1970), pending: 0, started: 1)
+        host.state.withLock { $0.history = AgentHistory(recorder: status, lines: []) }
+        let sampler = try sampler()
+        let request = RoundRequest(processes: false, recorder: true, historySince: Self.noon)
+        let before = Date()
+        _ = await sampler.sample(request)
+        // Heard from the recorder; the install that follows is the service
+        // manager's answer, not the recorder's, and changes no time.
+        let heard = try #require(sampler.recorder?.checked)
+        #expect(heard >= before && heard <= Date())
+        // As status and doctor show it an hour later.
+        let snapshot = try #require(sampler.recorder?.snapshot(now: heard.addingTimeInterval(3_590)))
+        #expect(snapshot.checkedAgeSeconds == 3_590)
+        #expect(snapshot.version == AgentProtocol.version)
+        // The agent answers but the recorder does not: no status, no time
+        // to show, nothing aged that is not there.
+        host.state.withLock { $0.history = AgentHistory(recorder: nil, lines: []) }
+        advance(31)
+        _ = await sampler.sample(request)
+        #expect(sampler.recorder?.status == nil)
+        #expect(sampler.recorder?.snapshot(now: Date()) == FleetSnapshot.Agent.Recorder(state: "running"))
+    }
+
     @Test func anAgentThatKnowsNoHistoryStillReadsTheRound() async throws {
         installCurrent()
         host.state.withLock { $0.history = nil }

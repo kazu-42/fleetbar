@@ -536,7 +536,8 @@ public struct ServerBackend: FleetBackend {
     /// in place; nil when FleetBar has installed none.
     static func recorder(home: String) -> FleetSnapshot.Agent.Recorder? {
         if let status = RecorderClient.ask(.status, path: RecorderPaths.socket(home: home), timeout: 2) {
-            return FleetSnapshot.Agent.Recorder(running: status, now: Date())
+            let now = Date()
+            return FleetSnapshot.Agent.Recorder(running: status, checked: now, now: now)
         }
         let platform: RecorderUnit.Platform = FleetSystem.isDarwin ? .darwin : .linux
         var info = stat()

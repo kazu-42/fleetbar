@@ -359,6 +359,27 @@ import Testing
         #expect(none.id == 8 && none.history == nil && none.error != nil)
     }
 
+    // MARK: What status and doctor say
+
+    @Test func doctorGivesTheNewestBucketsAgeWithWhenFleetBarLastHeard() throws {
+        // FleetBar heard at 15:41 (Tokyo); the newest bucket ended at 15:30.
+        let checked = Date(timeIntervalSince1970: 1_796_107_260)
+        let status = RecorderStatus(version: "1.2.0", interval: 600, newest: 1_796_106_000, pending: 0, started: 1_796_103_033)
+        let fresh = FleetSnapshot.Agent.Recorder(running: status, checked: checked, now: checked)
+        #expect(fresh.newestAgeSeconds == 660 && fresh.checkedAgeSeconds == 0)
+        #expect(FleetCLI.recorderText(fresh) == "running 1.2.0, newest 11m old, checked 0s ago")
+        // Just before the hourly check: the newest bucket's age has grown,
+        // and the line says how long ago FleetBar asked.
+        let later = FleetSnapshot.Agent.Recorder(running: status, checked: checked, now: checked.addingTimeInterval(3_590))
+        #expect(later.newestAgeSeconds == 4_250 && later.checkedAgeSeconds == 3_590)
+        #expect(FleetCLI.recorderText(later) == "running 1.2.0, newest 71m old, checked 60m ago")
+        let json = AgentLines.encode(later)
+        #expect(json.contains(#""checkedAgeSeconds":3590"#))
+        #expect(json.contains(#""newestAgeSeconds":4250"#))
+        // A recorder that never answered has neither.
+        #expect(FleetCLI.recorderText(FleetSnapshot.Agent.Recorder(state: "stopped")) == "stopped")
+    }
+
     // MARK: The service FleetBar installs
 
     @Test func theUnitRunsTheRecorderQuietlyWithoutNetworkOrRoot() {

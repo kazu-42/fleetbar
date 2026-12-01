@@ -280,7 +280,7 @@ Per host:
 | `reachable` | bool | its latest round answered |
 | `consecutiveFailures` | int | rounds in a row without an answer |
 | `source` | `native`, `agent`, `machinestatus`, `oneshot`, `self`, `fleet` | this Mac's kernel, FleetBar's agent on the server, MachineStatus's commands over ssh, or the CLI's own sampling; on a server, `self` (that host, read by fleetbar just now) and `fleet` (another, as the Mac last sent it) |
-| `agent` | `{state, version?, cli?, skill?, problem?, recorder?}`? | a server's agent as the app last saw it: `checking`, `inUse` (with its version), `installing`, `failed`, `unsupported` or `off`; `cli` and `skill`, the versions of fleetbar and its skill FleetBar keeps on the server, `problem` why it could not; `recorder`, the recorder FleetBar runs there while the Mac is away (`{state, version?, newestAgeSeconds?, problem?}`, `state` one of `running`, `stopped`, `off`, `unsupported`, `failed`) |
+| `agent` | `{state, version?, cli?, skill?, problem?, recorder?}`? | a server's agent as the app last saw it: `checking`, `inUse` (with its version), `installing`, `failed`, `unsupported` or `off`; `cli` and `skill`, the versions of fleetbar and its skill FleetBar keeps on the server, `problem` why it could not; `recorder`, the recorder FleetBar runs there while the Mac is away (`{state, version?, newestAgeSeconds?, checkedAgeSeconds?, problem?}`, `state` one of `running`, `stopped`, `off`, `unsupported`, `failed`): `newestAgeSeconds` is the time from its newest ten-minute bucket's end to now and `checkedAgeSeconds` the time since FleetBar last heard from it; FleetBar asks on connect, once the ten minutes after are over, then hourly, so the first grows between checks and is read with the second |
 | `sampledAt` | ISO 8601? | when the reading below was taken |
 | `ageSeconds` | number? | `generatedAt` less `sampledAt` |
 | `stale` | bool | no reading, or one older than `maxAgeSeconds` |
@@ -432,10 +432,12 @@ the channel the Mac started.
   LaunchAgent, `~/Library/LaunchAgents/local.fleetbar.recorder.plist`),
   which keeps the host's readings every ten minutes while the Mac is
   away, for FleetBar's 24-hour and 7-day charts. `doctor` there reports it
-  in `data.server.recorder` (and warns `RECORDER_NOT_RUNNING` when its
+  in `data.server.recorder` (asked there and then, so its
+  `checkedAgeSeconds` is 0; it warns `RECORDER_NOT_RUNNING` when the
   service is installed but does not answer); the Mac's `status` and
-  `doctor` in each server's `agent.recorder` (`RECORDER_NOT_RUNNING`,
-  `RECORDER_FAILED`). Nothing of it reaches the snapshot's readings.
+  `doctor` in each server's `agent.recorder`, as FleetBar last heard from
+  it (`RECORDER_NOT_RUNNING`, `RECORDER_FAILED`). Nothing of it reaches the
+  snapshot's readings.
 - **PATH.** Non-interactive ssh shells usually leave `~/.local/bin` off
   PATH; there, call `~/.local/bin/fleetbar`.
 - **Where the answers come from.** The other hosts come from the line the

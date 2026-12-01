@@ -723,9 +723,11 @@ public final class AgentHostSampler: HostSampler {
                 let buckets = history.buckets(since: since, now: now)
                 backfill = (backfill ?? []) + buckets
                 var state = recorder ?? RecorderState(service: history.recorder == nil ? .stopped : .running)
-                if history.recorder != nil { state.service = .running }
                 state.status = history.recorder
-                state.checked = now
+                if history.recorder != nil {
+                    state.service = .running
+                    state.checked = now
+                }
                 recorder = state
                 Self.logger.notice("Recorder answered with \(buckets.count, privacy: .public) buckets of \(text.utf8.count, privacy: .public) bytes in \(Int((self.clock() - started) * 1000), privacy: .public) ms")
                 return
@@ -744,7 +746,7 @@ public final class AgentHostSampler: HostSampler {
         }
         guard wanted else {
             let result = await remote.run(RecorderUnit.disableScript(platform), input: nil)
-            recorder = RecorderState(service: Self.lastLine(result) == "removed" ? .off : .failed(Self.detail(result)), checked: Date())
+            recorder = RecorderState(service: Self.lastLine(result) == "removed" ? .off : .failed(Self.detail(result)))
             return
         }
         let text = RecorderUnit.text(platform)
@@ -756,7 +758,7 @@ public final class AgentHostSampler: HostSampler {
         do {
             try Data(text.utf8).write(to: file)
         } catch {
-            recorder = RecorderState(service: .failed("一時ファイルを書けません"), checked: Date())
+            recorder = RecorderState(service: .failed("一時ファイルを書けません"))
             return
         }
         let result = await remote.run(RecorderUnit.enableScript(platform, sha256: sha256, restart: restart), input: file)
@@ -767,8 +769,9 @@ public final class AgentHostSampler: HostSampler {
         default: state.service = .failed(Self.detail(result))
         }
         // Its state once it has had time to start: soon, not in an hour.
+        // The service manager answered here, not the recorder: what it
+        // last said and when stay as they are.
         nextHistory = min(nextHistory, clock() + 30)
-        state.checked = Date()
         recorder = state
         Self.logger.notice("Recorder on the host: \(String(describing: state.service), privacy: .public)")
     }

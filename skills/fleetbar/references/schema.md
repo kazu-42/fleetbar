@@ -51,7 +51,7 @@ Per host:
 | `reachable` | bool | its latest round answered |
 | `consecutiveFailures` | int | rounds in a row without an answer |
 | `source` | `native`, `agent`, `machinestatus`, `oneshot`, `self`, `fleet` | the Mac's own kernel, FleetBar's agent on the server, plain commands over ssh, fleetbar's own one-off sampling; on a server: `self` for the host fleetbar runs on (read just now), `fleet` for the others (as the Mac last sent them) |
-| `agent` | `{state, version?, cli?, skill?, problem?}`? | a server's agent (on the Mac): `state` is `checking`, `inUse`, `installing`, `failed`, `unsupported` or `off`; `cli` and `skill` are the versions of fleetbar and its skill FleetBar keeps on that server, `problem` why it could not |
+| `agent` | `{state, version?, cli?, skill?, problem?, recorder?}`? | a server's agent (on the Mac): `state` is `checking`, `inUse`, `installing`, `failed`, `unsupported` or `off`; `cli` and `skill` are the versions of fleetbar and its skill FleetBar keeps on that server, `problem` why it could not; `recorder` is `{state, version?, newestAgeSeconds?, checkedAgeSeconds?, problem?}`, the service that records the server while the Mac is away (`running`, `stopped`, `off`, `unsupported` or `failed`): `newestAgeSeconds` runs from its newest ten-minute bucket's end to now and grows until FleetBar next checks (on connect, ten minutes after, then hourly), `checkedAgeSeconds` is the time since it last did |
 | `sampledAt` | ISO 8601? | when the reading was taken |
 | `ageSeconds` | number? | `generatedAt` less `sampledAt` |
 | `stale` | bool | no reading, or one older than `maxAgeSeconds` |
@@ -106,7 +106,7 @@ Without the app, only `name`, `ssh` and this Mac's `kind` are known.
 | `agentVersion` | the agent version this build installs on servers |
 | `hosts` | `[{name, kind?, reachable?, stale?, ageSeconds?, source?, agent?}]` |
 | `problems` | `[{code, severity, message, hint?}]`; `severity` is `error` or `warning` |
-| `server` | on a server only: `{name, connected, snapshotAgeSeconds?, intervalSeconds?, skills: [{path, version?}]}`: this host's FleetBar name, whether the owner's Mac is sending, how old its snapshot is and how often it comes, and the skill in each folder |
+| `server` | on a server only: `{name, connected, snapshotAgeSeconds?, intervalSeconds?, skills: [{path, version?}], recorder?}`: this host's FleetBar name, whether the owner's Mac is sending, how old its snapshot is and how often it comes, the skill in each folder, and the recorder as it answers there and then (the `recorder` object above; `checkedAgeSeconds` is 0) |
 
 `error` is the first problem of severity `error`. Warnings
 (`APP_VERSION_MISMATCH`, `AGENT_FAILED`, `AGENT_UNSUPPORTED`,

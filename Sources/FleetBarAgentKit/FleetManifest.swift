@@ -328,7 +328,8 @@ enum FleetSchemas {
     static let recorder = object([
         "state": values(["running", "stopped", "off", "unsupported", "failed"]),
         "version": type("string", "The agent version the recorder runs."),
-        "newestAgeSeconds": type("number", "Seconds since its newest ten-minute bucket was complete."),
+        "newestAgeSeconds": type("number", "Seconds from its newest ten-minute bucket's end to now. FleetBar asks the recorder on connect, once the ten minutes after are over, then hourly, so this grows between its checks: read it with checkedAgeSeconds."),
+        "checkedAgeSeconds": type("number", "Seconds since FleetBar last heard from the recorder."),
         "problem": type("string", "Why it could not be installed or started."),
     ], required: ["state"], description: "The recorder FleetBar runs on the server while the Mac is away.")
 

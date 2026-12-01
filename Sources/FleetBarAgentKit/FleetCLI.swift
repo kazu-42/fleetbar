@@ -473,11 +473,14 @@ public enum FleetCLI {
         return parts.joined(separator: " ")
     }
 
-    /// "running 1.2.0, newest 12m old".
+    /// "running 1.2.0, newest 12m old, checked 3m ago": the newest bucket's
+    /// age counts on until FleetBar next asks, so it comes with when it
+    /// last did.
     static func recorderText(_ recorder: FleetSnapshot.Agent.Recorder) -> String {
         var text = recorder.state
         if let version = recorder.version { text += " " + version }
         if let seconds = recorder.newestAgeSeconds { text += ", newest \(age(seconds)) old" }
+        if let seconds = recorder.checkedAgeSeconds { text += ", checked \(age(seconds)) ago" }
         return text
     }
 
