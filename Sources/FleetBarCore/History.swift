@@ -260,6 +260,9 @@ public struct HostHistory: Sendable {
 
     public private(set) var samples = RingBuffer<HistorySample>(capacity: capacity)
     public private(set) var tracks: [BucketTrack] = HistoryTier.allCases.map(BucketTrack.init)
+    /// A server recorder's ten-minute buckets, beside FleetBar's own: what
+    /// a chart draws where FleetBar has no rounds (`ChartBuckets.chart`).
+    public private(set) var recorded = BucketTrack(tier: .tenMinutes)
     public private(set) var processMemory = RingBuffer<ProcessMemorySample>(capacity: capacity)
     public private(set) var interfaceTotals: [String: InterfaceTotal] = [:]
     private var lastReading: Date?
@@ -270,9 +273,13 @@ public struct HostHistory: Sendable {
     /// Keeps one round; returns the buckets it closed (or, for a round older
     /// than the open buckets, the part it added), to be written to disk.
     @discardableResult
-    public mutating func record(_ report: RoundReport) -> [HistoryBucket] {
+    /// Keeps a round; returns the history buckets it closed, to be written.
+    /// `continuous`: the round follows the host's previous one without a
+    /// pause of the app in between (a pause makes the stretch before it a
+    /// gap, however short).
+    public mutating func record(_ report: RoundReport, continuous: Bool = true) -> [HistoryBucket] {
         var sample = HistorySample(report: report)
-        if let previous = samples.last?.date {
+        if continuous, let previous = samples.last?.date {
             let spacing = sample.date.timeIntervalSince(previous)
             if spacing > 0, spacing <= HistorySeries.longestSpacing {
                 sample.spacing = spacing
@@ -332,19 +339,34 @@ public struct HostHistory: Sendable {
         tracks[index(tier)].buckets(in: now.addingTimeInterval(-seconds) ... now)
     }
 
-    /// Buckets read back from disk at launch: they add to what the rounds
-    /// since have put in.
+    /// Buckets read back from disk at launch: FleetBar's own add to what
+    /// the rounds since have put in, a recorder's go to `recorded`.
     public mutating func load(_ buckets: [HistoryBucket]) {
         for bucket in buckets {
-            tracks[index(bucket.tier)].merge(bucket, policy: .combine)
+            if bucket.source == .recorder {
+                recorded.merge(bucket, policy: .replace)
+            } else {
+                tracks[index(bucket.tier)].merge(bucket, policy: .combine)
+            }
         }
     }
 
-    /// Buckets from elsewhere, after the fact (a server's recorder): they
-    /// fill only the buckets FleetBar has no rounds of its own for. Returns
-    /// the ones taken, to be written to disk.
-    public mutating func backfill(_ buckets: [HistoryBucket]) -> [HistoryBucket] {
-        buckets.filter { tracks[index($0.tier)].merge($0, policy: .fillGaps) }
+    /// A server recorder's finished ten-minute buckets, fetched after the
+    /// fact: kept beside FleetBar's own (the charts decide which shows
+    /// where). Returns the ones that are new, to be written to disk.
+    public mutating func backfill(_ buckets: [HistoryBucket], now: Date = Date()) -> [HistoryBucket] {
+        let taken = buckets.filter { bucket in
+            guard bucket.source == .recorder, bucket.tier == .tenMinutes, recorded.bucket(at: bucket.start) != bucket else { return false }
+            return recorded.merge(bucket, policy: .replace)
+        }
+        recorded.prune(before: now.addingTimeInterval(-HistoryTier.tenMinutes.retention))
+        return taken
+    }
+
+    /// Where a server's recorder is asked to start: after its newest bucket
+    /// FleetBar has, or a week back.
+    public func recordedSince(now: Date) -> Date {
+        recorded.closed.last?.end ?? now.addingTimeInterval(-HistoryTier.tenMinutes.retention)
     }
 
     /// The open buckets, as they stand: written when the app quits, so a
@@ -353,19 +375,14 @@ public struct HostHistory: Sendable {
         tracks.compactMap(\.open)
     }
 
-    /// The buckets a long range draws, oldest first: a week's ten minutes;
-    /// for a day the minutes, with a server recorder's ten minutes where no
-    /// minute of FleetBar's own covers them (drawn as such, never as
-    /// minutes). Empty for the ranges of rounds.
-    public func chartBuckets(_ range: HistoryRange, now: Date) -> [HistoryBucket] {
-        guard let tier = range.tier else { return [] }
-        let buckets = self.buckets(tier, seconds: range.seconds, now: now)
-        guard tier == .minute else { return buckets }
-        let recorded = self.buckets(.tenMinutes, seconds: range.seconds, now: now).filter { coarse in
-            coarse.source == .recorder && !buckets.contains { $0.start < coarse.end && $0.end > coarse.start }
-        }
-        guard !recorded.isEmpty else { return buckets }
-        return (buckets + recorded).sorted { $0.start < $1.start }
+    /// What a long range draws: FleetBar's own buckets of its tier (a day's
+    /// minutes, a week's ten minutes) and a server recorder's ten minutes
+    /// over the same span, each oldest first. Empty for the ranges of
+    /// rounds.
+    public func longRange(_ range: HistoryRange, now: Date) -> (own: [HistoryBucket], recorded: [HistoryBucket]) {
+        guard let tier = range.tier else { return ([], []) }
+        let span = now.addingTimeInterval(-range.seconds) ... now
+        return (tracks[index(tier)].buckets(in: span), recorded.buckets(in: span))
     }
 
     /// The end of the latest bucket of FleetBar's own rounds in `tier`.

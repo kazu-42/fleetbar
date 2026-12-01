@@ -9,7 +9,7 @@ import os
 /// files rather than a database: a write is one short line at the end of a
 /// file, nothing is rewritten and no journal doubles it, a line cut short by
 /// a crash is skipped on reading, a late bucket (a server's recorder) is
-/// just another line that adds up on reading, and keeping a day or a week
+/// just another line, read back as a bucket of its own, and keeping a day or a week
 /// is removing a day's file. The files stay on this Mac: nothing in them
 /// goes to the servers.
 public final class HistoryStore: @unchecked Sendable {

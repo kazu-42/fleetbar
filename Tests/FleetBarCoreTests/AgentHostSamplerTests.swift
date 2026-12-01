@@ -15,8 +15,9 @@ final class FakeHost: AgentRemote, @unchecked Sendable {
         var installed: String?
         /// The installed file's SHA-256.
         var installedSHA: String?
-        /// The uploaded file's SHA-256 while it waits under its temporary name.
-        var partial: String?
+        /// The uploaded files' SHA-256 while they wait under their temporary
+        /// names, by install token.
+        var partials: [String: String] = [:]
         /// What sha256sum prints instead of the truth.
         var forgedChecksum: String?
         var uploadFails = false
@@ -30,40 +31,84 @@ final class FakeHost: AgentRemote, @unchecked Sendable {
         var requests: [String] = []
         /// The fleet lines the agent was sent, in order.
         var fleetLines: [String] = []
+        /// What the agent answers a history request with; nil refuses it,
+        /// as an agent before the recorder does.
+        var history: AgentHistory? = AgentHistory(recorder: nil, lines: [])
+        /// The history requests' lines, in order.
+        var historyRequests: [String] = []
+        /// The recorder's service files uploaded, and what the service
+        /// manager reports after the install script.
+        var unitUploads: [String] = []
+        var recorderAnswer = "active"
     }
 
     let state = OSAllocatedUnfairLock(initialState: State())
     /// The agent streams started, last last.
     let channels = OSAllocatedUnfairLock<[FakeChannel]>(initialState: [])
 
+    /// An install step and its token: "upload", "checksum", "activate" or
+    /// "cleanup" of the agent's temporary file; nil for another script.
+    static func installStep(_ script: String) -> (step: String, token: String)? {
+        guard let range = script.range(of: ".fleetbar-agent.partial.") else { return nil }
+        let token = String(script[range.upperBound...].prefix { $0.isHexDigit })
+        for (step, make) in [("upload", AgentInstaller.uploadScript), ("checksum", AgentInstaller.checksumScript), ("activate", AgentInstaller.activateScript), ("cleanup", AgentInstaller.cleanupScript)] as [(String, (String) -> String)]
+            where script == make(token)
+        {
+            return (step, token)
+        }
+        return nil
+    }
+
+    /// The scripts run, the install steps by name.
+    var steps: [String] {
+        state.withLock { $0.scripts }.map { script in
+            if script == AgentInstaller.unameScript { return "uname" }
+            if script == AgentInstaller.installedChecksumScript { return "installed-checksum" }
+            return Self.installStep(script)?.step ?? script
+        }
+    }
+
     func run(_ script: String, input: URL?) async -> ProcessResult {
         state.withLock { state in
             state.scripts.append(script)
+            if let (step, token) = Self.installStep(script) {
+                switch step {
+                case "upload":
+                    guard !state.uploadFails, let input, let data = try? Data(contentsOf: input) else {
+                        return ProcessResult(status: 1, output: "", errorOutput: "cat: write error: No space left on device\n")
+                    }
+                    state.uploads.append(input)
+                    state.partials[token] = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+                    return ProcessResult(status: 0, output: "")
+                case "checksum":
+                    guard let partial = state.partials[token] else {
+                        return ProcessResult(status: 1, output: "", errorOutput: "sha256sum: /home/deploy/.local/bin/.fleetbar-agent.partial.\(token): No such file or directory\n")
+                    }
+                    return ProcessResult(status: 0, output: "\(state.forgedChecksum ?? partial)  /home/deploy/.local/bin/.fleetbar-agent.partial.\(token)\n")
+                case "activate":
+                    guard let partial = state.partials.removeValue(forKey: token) else { return ProcessResult(status: 1, output: "") }
+                    state.installedSHA = partial
+                    state.installed = AgentProtocol.version
+                    return ProcessResult(status: 0, output: "")
+                default:
+                    state.partials[token] = nil
+                    return ProcessResult(status: 0, output: "")
+                }
+            }
             switch script {
             case AgentInstaller.unameScript:
                 return ProcessResult(status: 0, output: state.platform + "\n")
-            case AgentInstaller.uploadScript:
-                guard !state.uploadFails, let input, let data = try? Data(contentsOf: input) else {
-                    return ProcessResult(status: 1, output: "", errorOutput: "cat: write error: No space left on device\n")
-                }
-                state.uploads.append(input)
-                state.partial = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-                return ProcessResult(status: 0, output: "")
-            case AgentInstaller.checksumScript:
-                guard let partial = state.partial else { return ProcessResult(status: 1, output: "") }
-                return ProcessResult(status: 0, output: "\(state.forgedChecksum ?? partial)  /home/deploy/.local/bin/.fleetbar-agent.partial\n")
-            case AgentInstaller.activateScript:
-                guard state.partial != nil else { return ProcessResult(status: 1, output: "") }
-                state.installedSHA = state.partial
-                state.partial = nil
-                state.installed = AgentProtocol.version
-                return ProcessResult(status: 0, output: "")
             case AgentInstaller.installedChecksumScript:
                 guard let sha = state.installedSHA else { return ProcessResult(status: 1, output: "", errorOutput: "No such file or directory\n") }
                 return ProcessResult(status: 0, output: "\(sha)  /home/deploy/.local/bin/fleetbar-agent\n")
-            case AgentInstaller.cleanupScript:
-                state.partial = nil
-                return ProcessResult(status: 0, output: "")
+            case _ where script.contains(RecorderUnit.linuxName) || script.contains(RecorderUnit.darwinLabel):
+                if script.hasSuffix("echo removed") {
+                    return ProcessResult(status: 0, output: "removed\n")
+                }
+                if let input, let data = try? Data(contentsOf: input) {
+                    state.unitUploads.append(String(decoding: data, as: UTF8.self))
+                }
+                return ProcessResult(status: 0, output: state.recorderAnswer + "\n")
             default:
                 return ProcessResult(status: 127, output: "")
             }
@@ -102,6 +147,16 @@ final class FakeHost: AgentRemote, @unchecked Sendable {
 
     /// The agent's reply lines to one request line.
     func replies(to line: String) -> [String] {
+        if line.hasPrefix(AgentHistoryRequest.keyword + " ") {
+            let history = state.withLock { state in
+                state.historyRequests.append(line)
+                return state.history
+            }
+            guard let request = try? AgentHistoryRequest.parse(Array(line.utf8)), let history else {
+                return [AgentSession.refusal(.malformed("unknown request"))]
+            }
+            return [AgentLines.encode(AgentReply(id: request.id, history: history))]
+        }
         let (error, stale) = state.withLock { state in
             state.requests.append(line)
             return (state.replyError, state.staleReply)
@@ -225,7 +280,7 @@ final class FakeFallback: HostSampler {
         #expect(sampler.status == .inUse(version: AgentProtocol.version))
         #expect(fallback.rounds == 0)
         let state = host.state.withLock { $0 }
-        #expect(state.scripts == [AgentInstaller.unameScript, AgentInstaller.uploadScript, AgentInstaller.checksumScript, AgentInstaller.activateScript])
+        #expect(host.steps == ["uname", "upload", "checksum", "activate"])
         #expect(state.uploads.map(\.lastPathComponent) == ["fleetbar-agent-linux-x86_64"])
         #expect(state.installed == AgentProtocol.version)
         #expect(state.streams == 2)
@@ -246,7 +301,7 @@ final class FakeFallback: HostSampler {
         let sampler = try sampler()
         _ = await sampler.sample(RoundRequest(processes: false))
         #expect(sampler.status == .inUse(version: AgentProtocol.version))
-        #expect(host.state.withLock { $0.scripts.contains(AgentInstaller.activateScript) })
+        #expect(host.steps.contains("activate"))
     }
 
     @Test func aCurrentAgentIsUsedAsItIs() async throws {
@@ -264,10 +319,7 @@ final class FakeFallback: HostSampler {
         _ = await sampler.sample(RoundRequest(processes: false))
         #expect(sampler.status == .inUse(version: AgentProtocol.version))
         let state = host.state.withLock { $0 }
-        #expect(state.scripts == [
-            AgentInstaller.installedChecksumScript,
-            AgentInstaller.unameScript, AgentInstaller.uploadScript, AgentInstaller.checksumScript, AgentInstaller.activateScript,
-        ])
+        #expect(host.steps == ["installed-checksum", "uname", "upload", "checksum", "activate"])
         #expect(state.streams == 2)
     }
 
@@ -278,9 +330,9 @@ final class FakeFallback: HostSampler {
         #expect(sampler.status == .failed("インストールできません（チェックサムが一致しません）"))
         #expect(fallback.rounds == 1)
         let state = host.state.withLock { $0 }
-        #expect(state.scripts.last == AgentInstaller.cleanupScript)
-        #expect(!state.scripts.contains(AgentInstaller.activateScript))
-        #expect(state.partial == nil && state.installed == nil)
+        #expect(host.steps.last == "cleanup")
+        #expect(!host.steps.contains("activate"))
+        #expect(state.partials.isEmpty && state.installed == nil)
         // Not tried again until the delay has passed.
         _ = await sampler.sample(RoundRequest(processes: false))
         #expect(host.state.withLock { $0.streams } == 1)
@@ -292,12 +344,37 @@ final class FakeFallback: HostSampler {
         #expect(fallback.rounds == 2)
     }
 
+    @Test func twoInstallsAtOnceDoNotTakeEachOthersFile() async throws {
+        // The app and a --check-windows run beside it install together: their
+        // steps interleave on the host, each with a temporary file of its own.
+        let bundle = try bundle()
+        let first = AgentInstaller.token()
+        let second = AgentInstaller.token()
+        #expect(first != second)
+        #expect(first.count == 8 && first.allSatisfy(\.isHexDigit))
+        let binary = try #require(bundle.binary(forUname: "Linux x86_64"))
+        _ = await host.run(AgentInstaller.uploadScript(first), input: binary.url)
+        _ = await host.run(AgentInstaller.uploadScript(second), input: binary.url)
+        let firstSum = await host.run(AgentInstaller.checksumScript(first), input: nil)
+        #expect(AgentInstaller.digest(firstSum) == binary.sha256)
+        #expect(await host.run(AgentInstaller.activateScript(first), input: nil).status == 0)
+        // Before, the second install found the first one's file moved away
+        // ("チェックサムを計算できません: sha256sum: …partial: No such file").
+        let secondSum = await host.run(AgentInstaller.checksumScript(second), input: nil)
+        #expect(AgentInstaller.digest(secondSum) == binary.sha256)
+        #expect(await host.run(AgentInstaller.activateScript(second), input: nil).status == 0)
+        #expect(host.state.withLock { $0.partials.isEmpty })
+        // The upload clears a temporary file an install that died left, after
+        // an hour, and nothing that is not one.
+        #expect(AgentInstaller.uploadScript(first).contains(#"-name '.fleetbar-agent.partial*' -mmin +60"#))
+    }
+
     @Test func aFailedUploadLeavesNothingBehind() async throws {
         host.state.withLock { $0.uploadFails = true }
         let sampler = try sampler()
         _ = await sampler.sample(RoundRequest(processes: false))
         #expect(sampler.status == .failed("インストールできません（転送できません: cat: write error: No space left on device）"))
-        #expect(host.state.withLock { $0.scripts.last } == AgentInstaller.cleanupScript)
+        #expect(host.steps.last == "cleanup")
         #expect(fallback.rounds == 1)
     }
 
@@ -421,6 +498,144 @@ final class FakeFallback: HostSampler {
         #expect(host.state.withLock { $0.fleetLines }.isEmpty)
         #expect(!host.state.withLock { $0.scripts.contains { $0.contains("dir-link") } })
         #expect(sampler.companions == nil)
+    }
+
+    // MARK: The recorder
+
+    /// 2026-11-30 00:00 UTC: in the past, as a recorder's buckets are.
+    static let noon = Date(timeIntervalSince1970: 1_795_996_800)
+
+    static func recorded(_ minutes: Double, cpu: Double) -> HistoryBucket {
+        var bucket = HistoryBucket(start: noon.addingTimeInterval(minutes * 60), tier: .tenMinutes, source: .recorder)
+        bucket.add(answered: true, values: [(.cpu, cpu)])
+        return bucket
+    }
+
+    @Test func aConnectionFetchesWhatTheRecorderKeptAndInstallsItsService() async throws {
+        installCurrent()
+        let status = RecorderStatus(version: AgentProtocol.version, interval: 600, newest: Int64(Self.noon.timeIntervalSince1970) + 1_200, pending: 0, started: 1_796_000_000)
+        host.state.withLock {
+            $0.history = AgentHistory(recorder: status, lines: [Self.recorded(0, cpu: 10).line, Self.recorded(10, cpu: 20).line, Self.recorded(20, cpu: 30).line])
+        }
+        let sampler = try sampler()
+        let request = RoundRequest(processes: false, recorder: true, historySince: Self.noon)
+        let result = await sampler.sample(request)
+        guard case .reading = result else {
+            Issue.record("expected a reading, got \(result)")
+            return
+        }
+        // The history request first, from where FleetBar's history ends.
+        let state = host.state.withLock { $0 }
+        #expect(state.historyRequests.count == 1)
+        #expect(state.historyRequests.first?.hasSuffix(" since=\(Int(Self.noon.timeIntervalSince1970))") == true)
+        #expect(state.requests.last?.hasPrefix("round ") == true)
+        let backfill = sampler.takeBackfill()
+        #expect(backfill?.map { $0[.cpu]?.mean } == [10, 20, 30])
+        #expect(sampler.takeBackfill() == nil)
+        // The unit as this build writes it, checked by its SHA-256.
+        #expect(state.unitUploads == [RecorderUnit.linux])
+        let sha = SHA256.hash(data: Data(RecorderUnit.linux.utf8)).map { String(format: "%02x", $0) }.joined()
+        #expect(state.scripts.last == RecorderUnit.enableScript(.linux, sha256: sha, restart: false))
+        #expect(sampler.recorder?.service == .running)
+        #expect(sampler.recorder?.status == status)
+
+        // The next rounds ask nothing more until the recorder has started
+        // (30 s after the install), then once the ten minutes this
+        // connection began in are over (at most 11 minutes: a gap's last
+        // edge), then once an hour.
+        _ = await sampler.sample(request)
+        #expect(host.state.withLock { $0.historyRequests.count } == 1)
+        advance(31)
+        _ = await sampler.sample(request)
+        #expect(host.state.withLock { $0.historyRequests.count } == 2)
+        advance(11 * 60)
+        _ = await sampler.sample(request)
+        #expect(host.state.withLock { $0.historyRequests.count } == 3)
+        advance(1_800)
+        _ = await sampler.sample(request)
+        #expect(host.state.withLock { $0.historyRequests.count } == 3)
+        advance(1_800)
+        _ = await sampler.sample(request)
+        #expect(host.state.withLock { $0.historyRequests.count } == 4)
+        // The service is installed once per connection.
+        #expect(host.state.withLock { $0.unitUploads.count } == 1)
+    }
+
+    @Test func aRecorderOfAnotherVersionIsRestartedAndOneThatStoppedIsReported() async throws {
+        installCurrent()
+        host.state.withLock {
+            $0.history = AgentHistory(recorder: RecorderStatus(version: "1.1.9", interval: 600, newest: nil, pending: 0, started: 1), lines: [])
+            $0.recorderAnswer = "inactive"
+        }
+        let sampler = try sampler()
+        _ = await sampler.sample(RoundRequest(processes: false, recorder: true, historySince: Self.noon))
+        let sha = SHA256.hash(data: Data(RecorderUnit.linux.utf8)).map { String(format: "%02x", $0) }.joined()
+        #expect(host.state.withLock { $0.scripts.last } == RecorderUnit.enableScript(.linux, sha256: sha, restart: true))
+        #expect(sampler.recorder?.service == .stopped)
+    }
+
+    @Test func aRecorderIsRestartedWhenItsAgentWasJustReplaced() async throws {
+        // No agent yet: this connection installs it, the recorder already ran.
+        host.state.withLock {
+            $0.history = AgentHistory(recorder: RecorderStatus(version: AgentProtocol.version, interval: 600, newest: nil, pending: 0, started: 1), lines: [])
+        }
+        let sampler = try sampler()
+        _ = await sampler.sample(RoundRequest(processes: false, recorder: true, historySince: Self.noon))
+        let sha = SHA256.hash(data: Data(RecorderUnit.linux.utf8)).map { String(format: "%02x", $0) }.joined()
+        #expect(host.state.withLock { $0.scripts.last } == RecorderUnit.enableScript(.linux, sha256: sha, restart: true))
+    }
+
+    @Test func switchedOffTheRecorderIsRemovedWithItsHistoryAndNothingIsAsked() async throws {
+        installCurrent()
+        let sampler = try sampler()
+        _ = await sampler.sample(RoundRequest(processes: false, recorder: false, historySince: Self.noon))
+        let state = host.state.withLock { $0 }
+        #expect(state.historyRequests.isEmpty)
+        #expect(state.scripts.last == RecorderUnit.disableScript(.linux))
+        #expect(state.unitUploads.isEmpty)
+        #expect(sampler.recorder?.service == .off)
+        // Not again on the same connection.
+        _ = await sampler.sample(RoundRequest(processes: false, recorder: false, historySince: Self.noon))
+        #expect(host.state.withLock { $0.scripts.filter { $0 == RecorderUnit.disableScript(.linux) }.count } == 1)
+    }
+
+    @Test func theServiceIsInstalledOnlyOnceTheRecorderWasAskedForItsBuckets() async throws {
+        // The first round of a launch comes before the history is read back
+        // from disk: no history request, so no install (it would restart
+        // the recorder and drop what it holds).
+        installCurrent()
+        let sampler = try sampler()
+        _ = await sampler.sample(RoundRequest(processes: false, recorder: true, historySince: nil))
+        #expect(host.state.withLock { $0.unitUploads.isEmpty && $0.historyRequests.isEmpty })
+        _ = await sampler.sample(RoundRequest(processes: false, recorder: true, historySince: Self.noon))
+        let state = host.state.withLock { $0 }
+        #expect(state.historyRequests.count == 1)
+        #expect(state.unitUploads.count == 1)
+        // Switching it off needs no history first.
+        _ = await sampler.sample(RoundRequest(processes: false, recorder: false, historySince: nil))
+        #expect(host.state.withLock { $0.scripts.last } == RecorderUnit.disableScript(.linux))
+    }
+
+    @Test func anAgentThatKnowsNoHistoryStillReadsTheRound() async throws {
+        installCurrent()
+        host.state.withLock { $0.history = nil }
+        let sampler = try sampler()
+        let result = await sampler.sample(RoundRequest(processes: false, recorder: true, historySince: Self.noon))
+        guard case .reading = result else {
+            Issue.record("expected a reading, got \(result)")
+            return
+        }
+        #expect(sampler.takeBackfill() == nil)
+    }
+
+    @Test func withoutTheSettingKnownNothingIsInstalledOrAsked() async throws {
+        installCurrent()
+        let sampler = try sampler()
+        _ = await sampler.sample(RoundRequest(processes: false))
+        let state = host.state.withLock { $0 }
+        #expect(state.historyRequests.isEmpty)
+        #expect(state.scripts == [AgentInstaller.installedChecksumScript])
+        #expect(sampler.recorder == nil)
     }
 
     @Test func eachPlatformHasItsFile() {

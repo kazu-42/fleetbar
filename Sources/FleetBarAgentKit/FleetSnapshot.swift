@@ -60,13 +60,47 @@ public struct FleetSnapshot: Codable, Sendable, Equatable {
         public var skill: String?
         /// Why the CLI or the skill could not be installed there.
         public var problem: String?
+        /// The recorder FleetBar runs there while the Mac is away; absent
+        /// until FleetBar has checked it.
+        public var recorder: Recorder?
 
-        public init(state: String, version: String? = nil, cli: String? = nil, skill: String? = nil, problem: String? = nil) {
+        public init(state: String, version: String? = nil, cli: String? = nil, skill: String? = nil, problem: String? = nil, recorder: Recorder? = nil) {
             self.state = state
             self.version = version
             self.cli = cli
             self.skill = skill
             self.problem = problem
+            self.recorder = recorder
+        }
+
+        /// A server's recorder (`fleetbar-agent record`).
+        public struct Recorder: Codable, Sendable, Equatable {
+            /// `running`, `stopped`, `off`, `unsupported` or `failed`.
+            public var state: String
+            /// The agent version it runs.
+            public var version: String?
+            /// Seconds since its newest bucket was complete; absent before
+            /// the first.
+            public var newestAgeSeconds: Double?
+            /// Why it could not be installed or started.
+            public var problem: String?
+
+            public init(state: String, version: String? = nil, newestAgeSeconds: Double? = nil, problem: String? = nil) {
+                self.state = state
+                self.version = version
+                self.newestAgeSeconds = newestAgeSeconds
+                self.problem = problem
+            }
+
+            /// From what the recorder says about itself; nil when it did not
+            /// answer.
+            public init(running status: RecorderStatus, now: Date) {
+                self.init(
+                    state: "running",
+                    version: status.version,
+                    newestAgeSeconds: status.newest.map { max(0, now.timeIntervalSince1970 - Double($0) - 600).rounded() }
+                )
+            }
         }
     }
 

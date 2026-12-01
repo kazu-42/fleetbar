@@ -155,6 +155,14 @@ public enum LinuxProc {
         return values.count == 3 ? values : []
     }
 
+    /// /proc/stat's `btime`: when the host booted, in seconds since 1970.
+    public static func parseBootTime(_ text: String) -> Int64? {
+        for line in text.split(separator: "\n") where line.hasPrefix("btime ") {
+            return Int64(line.dropFirst("btime ".count).trimmingSpaces)
+        }
+        return nil
+    }
+
     /// /proc/uptime: seconds since boot.
     public static func parseUptime(_ text: String) -> Double? {
         text.split(separator: " ").first.flatMap { Double($0.trimmingSpaces) }

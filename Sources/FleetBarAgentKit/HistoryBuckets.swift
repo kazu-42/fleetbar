@@ -357,9 +357,9 @@ public struct BucketTrack: Sendable {
     public enum MergePolicy: Sendable {
         /// Its rounds add to those of the same bucket (a restart, a load).
         case combine
-        /// Only where this tier has no rounds of FleetBar's own for it: a
-        /// server's recorder fills the gaps, FleetBar's finer data stays.
-        case fillGaps
+        /// It takes the place of the bucket of the same stretch: a server
+        /// recorder's finished bucket, told again.
+        case replace
     }
 
     /// Merges `bucket` in; false when the policy left it out. It never
@@ -369,9 +369,13 @@ public struct BucketTrack: Sendable {
     @discardableResult
     public mutating func merge(_ bucket: HistoryBucket, policy: MergePolicy) -> Bool {
         guard bucket.tier == tier else { return false }
-        // FleetBar is reading this very stretch: its rounds are finer.
-        if policy == .fillGaps, let open, open.start == bucket.start { return false }
         return insert(bucket, policy: policy)
+    }
+
+    /// The closed bucket that starts at `start`.
+    public func bucket(at start: Date) -> HistoryBucket? {
+        let index = closed.partitionPoint { $0.start >= start }
+        return index < closed.count && closed[index].start == start ? closed[index] : nil
     }
 
     @discardableResult
@@ -385,12 +389,8 @@ public struct BucketTrack: Sendable {
         }
         if low < closed.count, closed[low].start == bucket.start {
             switch policy {
-            case .combine:
-                closed[low].merge(bucket)
-            case .fillGaps:
-                // A recorder's bucket over another of the recorder's is the
-                // same reading told twice; FleetBar's own stays as it is.
-                return false
+            case .combine: closed[low].merge(bucket)
+            case .replace: closed[low] = bucket
             }
             return true
         }
@@ -422,5 +422,19 @@ public struct BucketTrack: Sendable {
     public var latestRound: Date? {
         if let open, open.source == .rounds { return open.end }
         return closed.last { $0.source == .rounds }?.end
+    }
+}
+
+extension Array {
+    /// The first index whose element `belongs` to the second part, in an
+    /// array split in two by it (binary search).
+    func partitionPoint(_ belongs: (Element) -> Bool) -> Int {
+        var low = 0
+        var high = count
+        while low < high {
+            let middle = (low + high) / 2
+            if belongs(self[middle]) { high = middle } else { low = middle + 1 }
+        }
+        return low
     }
 }

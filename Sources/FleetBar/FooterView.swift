@@ -122,7 +122,56 @@ struct AgentSettings: View {
                     .help(card.companions?.problem ?? "fleetbar（エージェントへのリンク）とスキルの版")
                 }
             }
+            Toggle("Mac が寝ている間もサーバーで記録する", isOn: Binding(get: { model.recorderEnabled }, set: { model.setRecorderEnabled($0) }))
+                .toggleStyle(.checkbox)
+                .disabled(!model.agentsEnabled)
+                .help("各サーバーにユーザーサービス（Linux は systemd --user の fleetbar-recorder、Mac は LaunchAgent の local.fleetbar.recorder）を置き、10分ごとに CPU・負荷・メモリ・ネットワーク・ディスクを読んで1時間ごとにサーバー上のファイルに書きます。FleetBar がつながると、読めなかったあいだの分を受け取って 24時間・7日 のグラフを埋めます。ポートは開かず root も使いません。オフにするとサービスを止め、そのファイルと記録を消します。")
+            if model.recorderEnabled, model.agentsEnabled {
+                ForEach(model.cards.filter { !$0.host.isLocal }) { card in
+                    HStack(spacing: 6) {
+                        Text(card.host.name)
+                            .foregroundStyle(.secondary)
+                        Text(RecorderLine.text(card.recorder, agentInUse: card.agentStatus?.isInUse == true, now: Date()))
+                            .foregroundStyle(RecorderLine.isProblem(card.recorder) ? Color(nsColor: .systemOrange) : .primary)
+                    }
+                    .font(.caption)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(RecorderLine.help(card.recorder))
+                }
+            }
         }
+    }
+}
+
+/// A server's recorder, in words.
+enum RecorderLine {
+    static func text(_ state: RecorderState?, agentInUse: Bool, now: Date) -> String {
+        guard let state else { return agentInUse ? "確認中" : "—" }
+        switch state.service {
+        case .running:
+            guard let status = state.status else { return "記録中" }
+            guard let newest = status.newest else { return "記録中（\(status.version)・まだ記録なし）" }
+            // A bucket is written once its ten minutes are over.
+            let age = max(0, now.timeIntervalSince(Date(timeIntervalSince1970: TimeInterval(newest) + 600)))
+            return "記録中（\(status.version)・最後の記録 \(Format.uptime(age))前）"
+        case .stopped: return "止まっています"
+        case .off: return "オフ（記録を削除済み）"
+        case .unsupported: return "このサーバーでは使えません"
+        case let .failed(reason): return "失敗: \(reason)"
+        }
+    }
+
+    static func isProblem(_ state: RecorderState?) -> Bool {
+        switch state?.service {
+        case .stopped, .failed: true
+        default: false
+        }
+    }
+
+    static func help(_ state: RecorderState?) -> String {
+        guard let checked = state?.checked else { return "サーバーの記録サービスの状態" }
+        return "サーバーの記録サービスの状態（\(checked.formatted(StatsFormat.time)) に確認）"
     }
 }
 

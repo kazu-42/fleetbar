@@ -403,9 +403,14 @@ struct SampleHost {
                 defer { start = start.addingTimeInterval(tier.duration) }
                 let ago = now.timeIntervalSince(start)
                 let night = ago.truncatingRemainder(dividingBy: 86_400)
-                if night > 13.5 * 3_600, night < 20 * 3_600 { continue }
-                if ago > 4 * 86_400, ago < 5 * 86_400 { continue }
-                if ago > 5.2 * 3_600, ago < 6 * 3_600 { continue }
+                let away = (night > 13.5 * 3_600 && night < 20 * 3_600) || (ago > 4 * 86_400 && ago < 5 * 86_400) || (ago > 5.2 * 3_600 && ago < 6 * 3_600)
+                if away {
+                    // A server's recorder kept its ten minutes meanwhile.
+                    if !local, tier == .tenMinutes {
+                        buckets.append(recorded(start, cores: cores, memoryTotal: memoryTotal, linux: linux, wobble: &wobble))
+                    }
+                    continue
+                }
                 let unanswered = !local && ago > 8.5 * 3_600 && ago < 9 * 3_600
                 let windowOpen = ago.truncatingRemainder(dividingBy: 6 * 3_600) < 1_800
                 var bucket = HistoryBucket(start: start, tier: tier)
@@ -445,6 +450,25 @@ struct SampleHost {
             }
         }
         return buckets
+    }
+
+    /// A recorder's bucket: one reading, the interval's averages.
+    private static func recorded(_ start: Date, cores: Int, memoryTotal: Double, linux: Bool, wobble: inout Wobble) -> HistoryBucket {
+        var bucket = HistoryBucket(start: start, tier: .tenMinutes, source: .recorder)
+        let cpu = 6 + wobble.next() * 6
+        var values: [(HistorySeries, Double)] = [
+            (.cpu, cpu), (.cpuUser, cpu * 0.6), (.cpuSystem, cpu * 0.3),
+            (.load1, cpu / 100 * Double(cores)), (.load5, cpu / 100 * Double(cores) * 0.9), (.load15, cpu / 100 * Double(cores) * 0.8),
+            (.memoryUsed, memoryTotal * 0.38), (.memoryTotal, memoryTotal), (.swapUsed, 0.6 * 1_073_741_824),
+            (.receive, 300_000 + wobble.next() * 200_000), (.transmit, 80_000 + wobble.next() * 40_000),
+            (.diskRead, 90_000 + wobble.next() * 60_000), (.diskWrite, 400_000 + wobble.next() * 200_000),
+            (.roundSpacing, 600),
+        ]
+        if linux {
+            values.append((.cpuIOWait, cpu * 0.1))
+        }
+        bucket.add(answered: true, values: values)
+        return bucket
     }
 
     private static func commandLine(for name: String) -> String {

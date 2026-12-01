@@ -23,15 +23,16 @@ extension HistoryBucket: TimedBucket {
     }
 }
 
-/// One mark of a long range's chart: neighbouring buckets merged.
+/// One mark of a long range's chart: neighbouring buckets merged, or the
+/// part of a recorder's bucket FleetBar has no rounds in.
 public struct ChartBucket: TimedBucket, Sendable, Equatable {
-    /// The merged buckets' rounds and values, at the first one's start.
+    /// The merged buckets' rounds and values.
     public var contents: HistoryBucket
+    public var start: Date
     public var end: Date
     /// The clock-aligned group it belongs to.
     var group: Int
 
-    public var start: Date { contents.start }
     public var source: HistoryBucket.Source { contents.source }
     public var tier: HistoryTier { contents.tier }
     public var middle: Date { start.addingTimeInterval(end.timeIntervalSince(start) / 2) }
@@ -75,19 +76,73 @@ public enum ChartBuckets {
 
     /// `buckets`, oldest first, merged for a chart of `span`.
     public static func merge(_ buckets: [HistoryBucket], span: ClosedRange<Date>, limit: Int = limit) -> [ChartBucket] {
+        merge(pieces: buckets.map { ChartBucket(contents: $0, start: $0.start, end: $0.end, group: 0) }, span: span, limit: limit)
+    }
+
+    /// A long range's chart from FleetBar's own buckets and a server
+    /// recorder's: each stretch drawn from whichever watched it. Over a day
+    /// (minutes) a recorder's ten minutes fill only the minutes FleetBar has
+    /// no answered round in, so the edges of a gap are filled too and
+    /// FleetBar's minutes stay; over a week (ten minutes) a bucket FleetBar
+    /// watched for less than nine of its ten minutes (a gap's edge) gives
+    /// way to the recorder's when that covers more, so a minute of rounds
+    /// does not stand for the whole ten.
+    public static func chart(own: [HistoryBucket], recorded: [HistoryBucket], span: ClosedRange<Date>, limit: Int = limit) -> [ChartBucket] {
+        var pieces = own.map { ChartBucket(contents: $0, start: $0.start, end: $0.end, group: 0) }
+        for bucket in recorded {
+            let inside = own.filter { $0.end > bucket.start && $0.start < bucket.end }
+            if inside.first?.tier == .tenMinutes {
+                // One of FleetBar's own ten minutes: the one watched longer.
+                guard let mine = inside.first(where: { $0.start == bucket.start }) else {
+                    pieces.append(ChartBucket(contents: bucket, start: bucket.start, end: bucket.end, group: 0))
+                    continue
+                }
+                // FleetBar's stays unless it watched clearly less: its first
+                // round after a launch has no spacing, a whole bucket of its
+                // rounds may count a little under ten minutes.
+                let watched = covered(mine)
+                if watched < 0.9 * mine.tier.duration, covered(bucket) > watched,
+                   let index = pieces.firstIndex(where: { $0.start == mine.start && $0.source == .rounds })
+                {
+                    pieces[index] = ChartBucket(contents: bucket, start: bucket.start, end: bucket.end, group: 0)
+                }
+            } else {
+                // FleetBar's minutes: the recorder's average where none was answered.
+                for stretch in HistoryGaps.gaps(inside, span: bucket.start ... bucket.end, minimum: HistoryTier.minute.duration, has: { $0.answered > 0 }) {
+                    pieces.append(ChartBucket(contents: bucket, start: stretch.lowerBound, end: stretch.upperBound, group: 0))
+                }
+            }
+        }
+        pieces.sort { ($0.start, $0.source == .rounds ? 0 : 1) < ($1.start, $1.source == .rounds ? 0 : 1) }
+        return merge(pieces: pieces, span: span, limit: limit)
+    }
+
+    /// The seconds of its ten minutes a bucket's rounds watched: the sum of
+    /// their spacing (`HistorySeries.roundSpacing`), at most the bucket. A
+    /// bucket written before rounds kept their spacing counts as whole.
+    static func covered(_ bucket: HistoryBucket) -> TimeInterval {
+        guard let spacing = bucket[.roundSpacing] else { return bucket.tier.duration }
+        return min(bucket.tier.duration, Double(spacing.mean) * Double(spacing.count))
+    }
+
+    /// Pieces, oldest first, merged into clock-aligned groups: never across
+    /// a gap, a source or a tier.
+    static func merge(pieces: [ChartBucket], span: ClosedRange<Date>, limit: Int) -> [ChartBucket] {
         let length = span.upperBound.timeIntervalSince(span.lowerBound)
         var result: [ChartBucket] = []
-        for bucket in buckets {
-            let size = Double(groupSize(bucket.tier, span: length, limit: limit))
-            let group = Int((bucket.start.timeIntervalSince1970 / (bucket.tier.duration * size)).rounded(.down))
-            if var last = result.last, last.tier == bucket.tier, last.source == bucket.source, last.group == group,
-               HistoryGaps.follows(bucket, last)
+        for var piece in pieces {
+            let size = Double(groupSize(piece.tier, span: length, limit: limit))
+            piece.group = Int((piece.start.timeIntervalSince1970 / (piece.tier.duration * size)).rounded(.down))
+            if var last = result.last, last.tier == piece.tier, last.source == piece.source, last.group == piece.group,
+               HistoryGaps.follows(piece, last)
             {
-                last.contents.merge(bucket)
-                last.end = bucket.end
+                // The same recorder bucket cut in two by FleetBar's minutes
+                // is one reading: its parts do not add up.
+                if last.contents != piece.contents { last.contents.merge(piece.contents) }
+                last.end = piece.end
                 result[result.count - 1] = last
             } else {
-                result.append(ChartBucket(contents: bucket, end: bucket.end, group: group))
+                result.append(piece)
             }
         }
         return result

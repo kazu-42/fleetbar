@@ -22,6 +22,8 @@ struct HostCard: Identifiable, Equatable {
     var agentStatus: AgentStatus?
     /// fleetbar for the server's own agents; nil until checked.
     var companions: AgentCompanions?
+    /// The server's recorder, once its sampler checked it.
+    var recorder: RecorderState?
 
     var id: String { host.name }
 }
@@ -86,6 +88,16 @@ final class HostWorker {
     private(set) var agentStatus: AgentStatus?
     /// fleetbar for the server's own agents, once its sampler checked it.
     private(set) var companions: AgentCompanions?
+    /// The server's recorder, once its sampler checked it.
+    private(set) var recorder: RecorderState?
+    /// The app paused (asleep, displays asleep, the session away) since the
+    /// last round: the next one is not taken for the previous one's
+    /// successor in the history (no spacing), so the pause is a gap.
+    var historyBreak = false
+    /// The history on disk has been read back (or there is none to read):
+    /// only then is a server's recorder asked for what FleetBar missed, so
+    /// its buckets never take the place of FleetBar's own still on disk.
+    var historyReady = false
     /// The server agent's stream, for the fleet line that answers its
     /// refresh between rounds.
     let link: AgentLink
@@ -168,10 +180,12 @@ final class HostWorker {
         lastRoundTrip = report.duration
         if let status = report.agentStatus { agentStatus = status }
         if let companions = report.companions { self.companions = companions }
+        if let recorder = report.recorder { self.recorder = recorder }
         previousOutcome = lastOutcome
         lastOutcome = report.result.outcome
         counts.rounds += 1
-        let closed = history.record(report)
+        let closed = history.record(report, continuous: !historyBreak)
+        historyBreak = false
         switch report.result {
         case let .reading(reading):
             counts.readings += 1
@@ -203,6 +217,13 @@ final class HostWorker {
         history.backfill(buckets)
     }
 
+    /// Where a server's recorder is asked to start: after the newest of its
+    /// buckets FleetBar has, or a week back. nil until the history on disk
+    /// is read, so its buckets are not fetched twice.
+    var historySince: Date? {
+        historyReady ? history.recordedSince(now: Date()) : nil
+    }
+
     func resetCounts() {
         counts = RoundCounts()
     }
@@ -219,7 +240,8 @@ final class HostWorker {
             consecutiveFailures: consecutiveFailures,
             lastAttempt: lastAttempt,
             agentStatus: agentStatus,
-            companions: companions
+            companions: companions,
+            recorder: recorder
         )
     }
 

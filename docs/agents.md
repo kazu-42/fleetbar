@@ -280,7 +280,7 @@ Per host:
 | `reachable` | bool | its latest round answered |
 | `consecutiveFailures` | int | rounds in a row without an answer |
 | `source` | `native`, `agent`, `machinestatus`, `oneshot`, `self`, `fleet` | this Mac's kernel, FleetBar's agent on the server, MachineStatus's commands over ssh, or the CLI's own sampling; on a server, `self` (that host, read by fleetbar just now) and `fleet` (another, as the Mac last sent it) |
-| `agent` | `{state, version?, cli?, skill?, problem?}`? | a server's agent as the app last saw it: `checking`, `inUse` (with its version), `installing`, `failed`, `unsupported` or `off`; `cli` and `skill`, the versions of fleetbar and its skill FleetBar keeps on the server, `problem` why it could not |
+| `agent` | `{state, version?, cli?, skill?, problem?, recorder?}`? | a server's agent as the app last saw it: `checking`, `inUse` (with its version), `installing`, `failed`, `unsupported` or `off`; `cli` and `skill`, the versions of fleetbar and its skill FleetBar keeps on the server, `problem` why it could not; `recorder`, the recorder FleetBar runs there while the Mac is away (`{state, version?, newestAgeSeconds?, problem?}`, `state` one of `running`, `stopped`, `off`, `unsupported`, `failed`) |
 | `sampledAt` | ISO 8601? | when the reading below was taken |
 | `ageSeconds` | number? | `generatedAt` less `sampledAt` |
 | `stale` | bool | no reading, or one older than `maxAgeSeconds` |
@@ -425,6 +425,17 @@ the channel the Mac started.
   that is not FleetBar's is left as it is. FleetBar's settings and the
   Mac's `fleetbar doctor` show each server's versions (`agent.cli`,
   `agent.skill`) or why they could not be installed (`agent.problem`).
+- **The recorder.** With the setting
+  **Mac が寝ている間もサーバーで記録する** on (the default), FleetBar also
+  runs `fleetbar-agent record` there as a user service (a systemd user
+  unit, `~/.config/systemd/user/fleetbar-recorder.service`, or a
+  LaunchAgent, `~/Library/LaunchAgents/local.fleetbar.recorder.plist`),
+  which keeps the host's readings every ten minutes while the Mac is
+  away, for FleetBar's 24-hour and 7-day charts. `doctor` there reports it
+  in `data.server.recorder` (and warns `RECORDER_NOT_RUNNING` when its
+  service is installed but does not answer); the Mac's `status` and
+  `doctor` in each server's `agent.recorder` (`RECORDER_NOT_RUNNING`,
+  `RECORDER_FAILED`). Nothing of it reaches the snapshot's readings.
 - **PATH.** Non-interactive ssh shells usually leave `~/.local/bin` off
   PATH; there, call `~/.local/bin/fleetbar`.
 - **Where the answers come from.** The other hosts come from the line the
@@ -465,6 +476,21 @@ adds two lines:
 fleet {"v":1,"generatedAt":"…","you":"Build VM","appVersion":"0.1.0","intervalSeconds":30,"refreshed":3,"hosts":[{"name":"This Mac","kind":"macos","reachable":true,"sampledAt":"…","cpu":{…},"cores":{…},"load":{…},"memory":{"totalBytes":…,"availableBytes":…,"swapUsedBytes":…,"swapTotalBytes":…},"disks":[…],"network":{…},"headroom":{…}},…]}
 {"event":"refresh","id":3,"hosts":["Studio Mac"]}
 ```
+
+Since agent 1.2.0 FleetBar may also ask for the buckets the server's
+recorder kept, when a stream connects and every hour after:
+
+```
+history 7 since=1796126400
+{"history":{"lines":["1796126400\tr\t1\t1\tcpu=12.5,12.5,12.5,1\t…",…],"recorder":{"interval":600,"newest":1796130000,"pending":0,"started":1796000000,"version":"1.2.0"}},"id":7}
+```
+
+The agent asks the recorder to write what it holds (over the recorder's
+own socket), then answers with the ten-minute buckets from `since` on:
+the recorder's lines only, at most the last eight days, 1,152 buckets and
+2 MiB. FleetBar takes only lines that read as a recorder's finished
+ten-minute buckets from `since` on (the end of the newest it has), keeps
+them beside its own, and draws them where it has no rounds.
 
 FleetBar writes the `fleet` line in the same write as a round's request,
 and on its own after a refresh the server asked for; it gets no reply

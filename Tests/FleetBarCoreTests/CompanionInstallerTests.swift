@@ -8,6 +8,9 @@ import Testing
 /// A server's home as the companion installer sees it through its shell:
 /// files and links by path under $HOME, and the scripts that touch them.
 final class FakeHome: AgentRemote, @unchecked Sendable {
+    /// The install's token for its temporary names.
+    static let token = "0a1b2c3d"
+
     struct State {
         var files: [String: Data] = [:]
         var links: [String: String] = [:]
@@ -58,13 +61,13 @@ final class FakeHome: AgentRemote, @unchecked Sendable {
                 return ProcessResult(status: 0, output: "")
             }
             for (path, file) in destinations {
-                let partial = (path as NSString).deletingLastPathComponent + "/." + (path as NSString).lastPathComponent + ".partial"
-                if script == AgentInstaller.skillUploadScript(path), let input, var data = try? Data(contentsOf: input) {
+                let partial = (path as NSString).deletingLastPathComponent + "/." + (path as NSString).lastPathComponent + ".partial." + Self.token
+                if script == AgentInstaller.skillUploadScript(path, token: Self.token), let input, var data = try? Data(contentsOf: input) {
                     if state.corrupt { data.append(0x21) }
                     state.files[partial] = data
                     return ProcessResult(status: 0, output: "")
                 }
-                if script == AgentInstaller.skillActivateScript(path, sha256: file.sha256) {
+                if script == AgentInstaller.skillActivateScript(path, sha256: file.sha256, token: Self.token) {
                     guard let data = state.files.removeValue(forKey: partial), Self.sha(data) == file.sha256 else {
                         return ProcessResult(status: 1, output: "")
                     }
@@ -104,7 +107,7 @@ final class FakeHome: AgentRemote, @unchecked Sendable {
     @Test func aFreshHostGetsTheLinkAndTheSkillInBothFolders() async throws {
         let skills = try Self.skills()
         let home = FakeHome(skills: skills)
-        let companions = await AgentInstaller.installCompanions(on: home, skills: skills)
+        let companions = await AgentInstaller.installCompanions(on: home, skills: skills, token: FakeHome.token)
         #expect(companions == AgentCompanions(cli: AgentProtocol.version, skill: "2"))
         let state = home.state.withLock { $0 }
         #expect(state.links == [".local/bin/fleetbar": "fleetbar-agent"])
@@ -115,7 +118,7 @@ final class FakeHome: AgentRemote, @unchecked Sendable {
             #expect(state.files[path].map(FakeHome.sha) == file.sha256, "\(path)")
         }
         // Run again: everything is in place, so only the check runs.
-        let again = await AgentInstaller.installCompanions(on: home, skills: skills)
+        let again = await AgentInstaller.installCompanions(on: home, skills: skills, token: FakeHome.token)
         #expect(again == companions)
         #expect(home.state.withLock { $0.scripts.count } == state.scripts.count + 1)
     }
@@ -128,7 +131,7 @@ final class FakeHome: AgentRemote, @unchecked Sendable {
             state.files[".local/bin/fleetbar"] = Data("#!/bin/sh\n".utf8)
             state.links[".claude/skills/fleetbar"] = "/home/me/src/skills/fleetbar"
         }
-        let companions = await AgentInstaller.installCompanions(on: home, skills: skills)
+        let companions = await AgentInstaller.installCompanions(on: home, skills: skills, token: FakeHome.token)
         #expect(companions.cli == nil)
         #expect(companions.problem?.contains("~/.local/bin/fleetbar") == true)
         let state = home.state.withLock { $0 }
@@ -142,7 +145,7 @@ final class FakeHome: AgentRemote, @unchecked Sendable {
         let skills = try Self.skills()
         let home = FakeHome(skills: skills)
         home.state.withLock { $0.corrupt = true }
-        let companions = await AgentInstaller.installCompanions(on: home, skills: skills)
+        let companions = await AgentInstaller.installCompanions(on: home, skills: skills, token: FakeHome.token)
         #expect(companions.cli == AgentProtocol.version)
         #expect(companions.skill == nil)
         #expect(companions.problem != nil)
@@ -153,7 +156,7 @@ final class FakeHome: AgentRemote, @unchecked Sendable {
     @Test func aHostThatCannotBeCheckedSaysSo() async throws {
         let skills = try Self.skills()
         let broken = FakeHost()
-        let companions = await AgentInstaller.installCompanions(on: broken, skills: skills)
+        let companions = await AgentInstaller.installCompanions(on: broken, skills: skills, token: FakeHome.token)
         #expect(companions.cli == nil && companions.skill == nil)
         #expect(companions.problem?.hasPrefix("確認できません") == true)
     }
@@ -165,9 +168,9 @@ final class FakeHome: AgentRemote, @unchecked Sendable {
         for writing in ["rm ", "mv ", "ln ", "cat >", "mkdir"] {
             #expect(!check.contains(writing), "\(writing)")
         }
-        let upload = AgentInstaller.skillUploadScript(".agents/skills/fleetbar/references/schema.md")
-        #expect(upload == #"umask 077; mkdir -p "$HOME/.agents/skills/fleetbar/references" && cat > "$HOME/.agents/skills/fleetbar/references/.schema.md.partial""#)
-        let activate = AgentInstaller.skillActivateScript(".agents/skills/fleetbar/SKILL.md", sha256: "ab12")
+        let upload = AgentInstaller.skillUploadScript(".agents/skills/fleetbar/references/schema.md", token: "0a1b2c3d")
+        #expect(upload == #"umask 077; mkdir -p "$HOME/.agents/skills/fleetbar/references" && cat > "$HOME/.agents/skills/fleetbar/references/.schema.md.partial.0a1b2c3d""#)
+        let activate = AgentInstaller.skillActivateScript(".agents/skills/fleetbar/SKILL.md", sha256: "ab12", token: "0a1b2c3d")
         #expect(activate.contains(#"mv -f "$f" "$HOME/.agents/skills/fleetbar/SKILL.md""#))
         #expect(activate.contains(#"= "ab12""#))
         #expect(AgentInstaller.linkScript.contains("[ ! -e fleetbar ] && [ ! -L fleetbar ]"))

@@ -1,11 +1,16 @@
 // fleetbar-agent: FleetBar's reader on a server, started by FleetBar over
-// its SSH connection. It opens no port, needs no root, installs no service
-// and lives exactly as long as the channel that started it.
+// its SSH connection. It opens no port, needs no root and lives exactly as
+// long as the channel that started it; the recorder FleetBar installs as a
+// user service runs it too.
 //
 //     fleetbar-agent stream       the line protocol (see AgentProtocol); with
 //                                 the fleet's snapshot from FleetBar it also
 //                                 serves fleetbar on this host on a socket
 //                                 only this user can reach
+//     fleetbar-agent record       the recorder (RecorderService): the host's
+//                                 readings every ten minutes while FleetBar
+//                                 does not read it, run by the user service
+//                                 FleetBar installs (RecorderUnit)
 //     fleetbar-agent version      the hello line, then exit
 //     fleetbar-agent sshd-usage   the CPU time of the sshd process serving
 //                                 this connection, its reaped children
@@ -13,7 +18,13 @@
 //     fleetbar …                  started by that name (~/.local/bin/fleetbar
 //                                 links here): the fleetbar CLI, as on the Mac
 
+import Dispatch
 import FleetBarAgentKit
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
+import Foundation
+#endif
 #if canImport(Glibc)
 import Glibc
 #elseif canImport(Musl)
@@ -70,7 +81,11 @@ func stream() async -> Int32 {
     guard writeLine(hello()) else { return 0 }
     let fleet = AgentFleet(emit: { writeLine($0) }, log: { _ = writeLine($0, to: 2) })
     defer { fleet.stop() }
-    let session = AgentSession(source: makeSource(), fleet: fleet)
+    let session = AgentSession(source: makeSource(), fleet: fleet) { request in
+        // The recorder writes what it holds, then its files are read.
+        let status = RecorderClient.ask(.flush)
+        return AgentHistory.read(directory: RecorderPaths.history(), since: Date(timeIntervalSince1970: TimeInterval(request.since)), now: Date(), recorder: status)
+    }
     var splitter = LineSplitter()
     var buffer = [UInt8](repeating: 0, count: 4096)
     while true {
@@ -155,6 +170,39 @@ func sshdUsage() -> String? {
     #endif
 }
 
+/// The recorder: runs until SIGTERM or SIGINT, which write what it holds.
+func record() -> Int32 {
+    signal(SIGPIPE, SIG_IGN)
+    #if os(macOS)
+    let source = UncheckedSource(LiveLocalSource())
+    let read: @Sendable () -> RecorderSample = { MacRecorder.sample(source.value) }
+    #else
+    let system = UncheckedSource(POSIXLinuxSystem())
+    let read: @Sendable () -> RecorderSample = { RecorderSample.linux(system.value) }
+    #endif
+    let service = RecorderService(
+        interval: RecorderService.interval(environment: FleetSystem.environment),
+        log: { _ = writeLine("fleetbar-agent record: " + $0, to: 2) },
+        read: read
+    )
+    do {
+        try service.start()
+    } catch {
+        _ = writeLine("fleetbar-agent record: \(error)", to: 2)
+        return 1
+    }
+    dispatchMain()
+}
+
+/// A reader used only on the recorder's queue.
+final class UncheckedSource<Value>: @unchecked Sendable {
+    let value: Value
+
+    init(_ value: Value) {
+        self.value = value
+    }
+}
+
 /// The fleetbar CLI on this host: the stream's snapshot for the other
 /// hosts, a reading of its own for this one.
 func cli(_ arguments: [String]) async -> Int32 {
@@ -177,6 +225,8 @@ let arguments = CommandLine.arguments.dropFirst()
 switch arguments.first {
 case "stream" where arguments.count == 1:
     exit(await stream())
+case "record" where arguments.count == 1:
+    exit(record())
 case "version" where arguments.count == 1:
     exit(writeLine(hello()) ? 0 : 1)
 case "sshd-usage" where arguments.count == 1:
@@ -186,6 +236,6 @@ case "sshd-usage" where arguments.count == 1:
     }
     exit(writeLine(line) ? 0 : 1)
 default:
-    _ = writeLine("usage: fleetbar-agent stream | version | sshd-usage", to: 2)
+    _ = writeLine("usage: fleetbar-agent stream | record | version | sshd-usage", to: 2)
     exit(2)
 }

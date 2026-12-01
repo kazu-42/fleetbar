@@ -532,6 +532,17 @@ public struct ServerBackend: FleetBackend {
         }
     }
 
+    /// The recorder here: its own answer, or whether its service file is
+    /// in place; nil when FleetBar has installed none.
+    static func recorder(home: String) -> FleetSnapshot.Agent.Recorder? {
+        if let status = RecorderClient.ask(.status, path: RecorderPaths.socket(home: home), timeout: 2) {
+            return FleetSnapshot.Agent.Recorder(running: status, now: Date())
+        }
+        let platform: RecorderUnit.Platform = FleetSystem.isDarwin ? .darwin : .linux
+        var info = stat()
+        return stat(home + "/" + RecorderUnit.path(platform), &info) == 0 ? FleetSnapshot.Agent.Recorder(state: "stopped") : nil
+    }
+
     public func doctor(maxAge: Double) async -> DoctorData {
         var problems: [DoctorData.Problem] = []
         var state: ServerFleetState?
@@ -593,6 +604,10 @@ public struct ServerBackend: FleetBackend {
         for skill in skills where skill.version == nil {
             problems.append(.init(code: "SKILL_NOT_INSTALLED", severity: "warning", message: "\(skill.path) has no fleetbar skill.", hint: "FleetBar on the Mac installs it when it next connects with the setting on."))
         }
+        let recorder = Self.recorder(home: home)
+        if recorder?.state == "stopped" {
+            problems.append(.init(code: "RECORDER_NOT_RUNNING", severity: "warning", message: "The recorder's service is installed but does not answer on \(RecorderPaths.socket(home: home)).", hint: "FleetBar on the Mac starts it when it next connects; `systemctl --user status \(RecorderUnit.linuxName)` or `launchctl print gui/$(id -u)/\(RecorderUnit.darwinLabel)` says why it stopped."))
+        }
         let errors = problems.filter { $0.severity == "error" }
         return DoctorData(
             healthy: errors.isEmpty,
@@ -601,7 +616,7 @@ public struct ServerBackend: FleetBackend {
             agentVersion: AgentProtocol.version,
             hosts: hosts,
             problems: problems,
-            server: .init(name: line?.you ?? hostname, connected: connected, snapshotAgeSeconds: state?.receivedSecondsAgo.map { Snap.round($0, 1) }, intervalSeconds: line?.intervalSeconds, skills: skills)
+            server: .init(name: line?.you ?? hostname, connected: connected, snapshotAgeSeconds: state?.receivedSecondsAgo.map { Snap.round($0, 1) }, intervalSeconds: line?.intervalSeconds, skills: skills, recorder: recorder)
         )
     }
 }

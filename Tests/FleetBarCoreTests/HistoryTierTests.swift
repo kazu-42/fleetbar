@@ -333,32 +333,108 @@ import Testing
 
     // MARK: Backfill
 
-    @Test func aRecordersBucketsFillOnlyTheGapsAndFleetBarsStay() {
+    static func recorder(_ minutes: Double, cpu: Double) -> HistoryBucket {
+        var bucket = HistoryBucket(start: noon.addingTimeInterval(minutes * 60), tier: .tenMinutes, source: .recorder)
+        bucket.add(answered: true, values: [(.cpu, cpu), (.roundSpacing, 600)])
+        return bucket
+    }
+
+    /// FleetBar's rounds every 30 s over `seconds` (from noon), as a
+    /// running app reads a host; the first follows a launch or a pause.
+    static func rounds(_ history: inout HostHistory, from: Double, to: Double, cpu: Double = 50) {
+        for second in stride(from: from, through: to, by: 30) {
+            let date = noon.addingTimeInterval(second)
+            history.record(RoundReport(result: .reading(reading(cpu: cpu, at: date)), started: date, duration: 0.01), continuous: second != from)
+        }
+    }
+
+    @Test func aRecordersBucketsAreKeptBesideFleetBarsAndFetchedOnce() {
         var history = HostHistory()
-        // FleetBar read 12:00-12:20, then the Mac slept until 13:00.
-        for minute in stride(from: 0, through: 20, by: 1) {
-            _ = history.record(RoundReport(result: .reading(Self.reading(cpu: 50, at: Self.noon.addingTimeInterval(Double(minute) * 60))), started: Self.noon, duration: 0.01))
-        }
-        func recorder(_ minutes: Double, cpu: Double) -> HistoryBucket {
-            var bucket = HistoryBucket(start: Self.noon.addingTimeInterval(minutes * 60), tier: .tenMinutes, source: .recorder)
-            bucket.add(answered: true, values: [(.cpu, cpu)])
-            return bucket
-        }
-        // The recorder's 12:10 overlaps FleetBar's; 12:30-12:50 are the gap.
-        let offered = [recorder(10, cpu: 99), recorder(30, cpu: 7), recorder(40, cpu: 8), recorder(50, cpu: 9)]
-        let taken = history.backfill(offered)
-        #expect(taken.map(\.start) == [30, 40, 50].map { Self.noon.addingTimeInterval($0 * 60) })
-        let buckets = history.buckets(.tenMinutes, seconds: 3_600, now: Self.noon.addingTimeInterval(3_600))
-        #expect(buckets.first { $0.start == Self.noon.addingTimeInterval(600) }?[.cpu]?.mean == 50)
-        let filled = buckets.first { $0.start == Self.noon.addingTimeInterval(1_800) }
-        #expect(filled?.source == .recorder && filled?[.cpu]?.mean == 7)
-        // Offered again (another reconnect): nothing new is taken.
-        #expect(history.backfill(offered).isEmpty)
-        // The minute tier stays FleetBar's own.
-        #expect(history.buckets(.minute, seconds: 3_600, now: Self.noon.addingTimeInterval(3_600)).allSatisfy { $0.source == .rounds })
-        // A backfilled bucket is written with its source and reads back so.
-        let line = taken[0].line
-        #expect(HistoryBucket(line: line, tier: .tenMinutes)?.source == .recorder)
+        Self.rounds(&history, from: 0, to: 20 * 60)
+        #expect(history.recordedSince(now: Self.noon.addingTimeInterval(3_600)) == Self.noon.addingTimeInterval(3_600 - 7 * 86_400))
+        // The recorder's 12:10 overlaps FleetBar's; both are kept.
+        let offered = [Self.recorder(10, cpu: 99), Self.recorder(30, cpu: 7), Self.recorder(40, cpu: 8), Self.recorder(50, cpu: 9)]
+        let taken = history.backfill(offered, now: Self.noon.addingTimeInterval(3_600))
+        #expect(taken.count == 4)
+        #expect(history.recorded.closed.map { $0[.cpu]?.mean } == [99, 7, 8, 9])
+        #expect(history.buckets(.tenMinutes, seconds: 3_600, now: Self.noon.addingTimeInterval(3_600)).allSatisfy { $0.source == .rounds })
+        // Asked again from after the newest: nothing is fetched twice.
+        #expect(history.recordedSince(now: Self.noon.addingTimeInterval(3_600)) == Self.noon.addingTimeInterval(3_600))
+        #expect(history.backfill(offered, now: Self.noon.addingTimeInterval(3_600)).isEmpty)
+        // FleetBar's own buckets never go in as a recorder's.
+        var own = HistoryBucket(start: Self.noon.addingTimeInterval(3_600), tier: .tenMinutes)
+        own.add(answered: true, values: [(.cpu, 1)])
+        #expect(history.backfill([own], now: Self.noon.addingTimeInterval(7_200)).isEmpty)
+        // Written with their source, they read back into the recorder's place.
+        var relaunched = HostHistory()
+        relaunched.load(taken.compactMap { HistoryBucket(line: $0.line, tier: .tenMinutes) })
+        #expect(relaunched.recorded.closed.count == 4)
+        #expect(relaunched.track(.tenMinutes).closed.isEmpty)
+    }
+
+    @Test func aGapShorterThanTwentyMinutesIsFilledInBothViewsEdgesIncluded() throws {
+        // FleetBar read 12:00-12:21, quit at 12:21:28, and was running again
+        // at 12:35:52 (the gap of the end-to-end check, shifted to noon);
+        // the recorder kept every ten minutes.
+        var history = HostHistory()
+        Self.rounds(&history, from: 0, to: 21 * 60)
+        Self.rounds(&history, from: 35 * 60 + 52, to: 45 * 60)
+        let now = Self.noon.addingTimeInterval(45 * 60 + 30)
+        _ = history.backfill([0, 10, 20, 30].map { Self.recorder($0, cpu: 5) }, now: now)
+
+        // 24 hours: the recorder fills exactly the minutes without rounds,
+        // the gap's partial ten minutes at both ends included.
+        let day = history.longRange(.day, now: now)
+        let marks = ChartBuckets.chart(own: day.own, recorded: day.recorded, span: now.addingTimeInterval(-86_400) ... now)
+        let filled = marks.filter { $0.source == .recorder }
+        #expect(filled.map { $0.start.timeIntervalSince(Self.noon) / 60 } == [22, 30])
+        #expect(filled.map { $0.end.timeIntervalSince(Self.noon) / 60 } == [30, 35])
+        let watched = Self.noon ... now
+        #expect(HistoryGaps.gaps(marks, span: watched, minimum: 60) { $0[.cpu] != nil }.isEmpty)
+        #expect(HistoryGaps.runs(marks.filter { $0.end > Self.noon }) { $0[.cpu] != nil }.count == 1)
+
+        // 7 days: the partial ten minutes at the gap's edges give way to the
+        // recorder's whole ones; FleetBar's whole ones stay.
+        let week = history.longRange(.week, now: now)
+        let tens = ChartBuckets.chart(own: week.own, recorded: week.recorded, span: now.addingTimeInterval(-7 * 86_400) ... now, limit: 10_000)
+        let sources = tens.filter { $0.end > Self.noon }.map { ($0.start.timeIntervalSince(Self.noon) / 60, $0.source) }
+        #expect(sources.map(\.0) == [0, 10, 20, 30, 40])
+        #expect(sources.map(\.1) == [.rounds, .rounds, .recorder, .recorder, .rounds])
+    }
+
+    @Test func aGapTheRecorderDidNotSeeStaysAGap() throws {
+        var history = HostHistory()
+        Self.rounds(&history, from: 0, to: 21 * 60)
+        Self.rounds(&history, from: 35 * 60 + 52, to: 45 * 60)
+        let now = Self.noon.addingTimeInterval(45 * 60 + 30)
+        // The server was down too: the recorder has 12:00 and 12:10 only.
+        _ = history.backfill([0, 10].map { Self.recorder($0, cpu: 5) }, now: now)
+        let day = history.longRange(.day, now: now)
+        let marks = ChartBuckets.chart(own: day.own, recorded: day.recorded, span: now.addingTimeInterval(-86_400) ... now)
+        #expect(marks.allSatisfy { $0.source == .rounds })
+        #expect(HistoryGaps.gaps(marks, span: Self.noon ... now, minimum: 60) { $0[.cpu] != nil } == [Self.noon.addingTimeInterval(22 * 60) ... Self.noon.addingTimeInterval(35 * 60)])
+        // Over a week FleetBar's partial ten minutes are all there is.
+        let week = history.longRange(.week, now: now)
+        let tens = ChartBuckets.chart(own: week.own, recorded: week.recorded, span: now.addingTimeInterval(-7 * 86_400) ... now, limit: 10_000)
+        #expect(tens.filter { $0.end > Self.noon }.allSatisfy { $0.source == .rounds })
+    }
+
+    @Test func aLongGapIsFilledWithWholeTenMinutesAndItsEdgesCut() throws {
+        // Asleep 12:21:28-15:05:52.
+        var history = HostHistory()
+        Self.rounds(&history, from: 0, to: 21 * 60)
+        Self.rounds(&history, from: 3 * 3_600 + 5 * 60 + 52, to: 3 * 3_600 + 20 * 60)
+        let now = Self.noon.addingTimeInterval(3 * 3_600 + 20 * 60 + 30)
+        _ = history.backfill(stride(from: 0.0, through: 180, by: 10).map { Self.recorder($0, cpu: 5) }, now: now)
+        let day = history.longRange(.day, now: now)
+        let marks = ChartBuckets.chart(own: day.own, recorded: day.recorded, span: now.addingTimeInterval(-86_400) ... now)
+        #expect(HistoryGaps.gaps(marks, span: Self.noon ... now, minimum: 60) { $0[.cpu] != nil }.isEmpty)
+        let filled = marks.filter { $0.source == .recorder }
+        // From the minute after the last round to the launch's minute, the
+        // recorder's own ten minutes between.
+        #expect(filled.first?.start == Self.noon.addingTimeInterval(22 * 60))
+        #expect(filled.last?.end == Self.noon.addingTimeInterval(3 * 3_600 + 5 * 60))
+        #expect(filled.dropFirst().dropLast().allSatisfy { $0.end.timeIntervalSince($0.start) == 600 })
     }
 
     @Test func aRoundOlderThanTheOpenBucketGoesIntoItsOwnBucket() {

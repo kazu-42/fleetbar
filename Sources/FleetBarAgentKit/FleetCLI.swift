@@ -469,7 +469,16 @@ public enum FleetCLI {
         var parts = [agent.state] + [agent.version].compactMap(\.self)
         if let cli = agent.cli { parts.append("cli \(cli)") }
         if let skill = agent.skill { parts.append("skill \(skill)") }
+        if let recorder = agent.recorder { parts.append("recorder " + recorderText(recorder)) }
         return parts.joined(separator: " ")
+    }
+
+    /// "running 1.2.0, newest 12m old".
+    static func recorderText(_ recorder: FleetSnapshot.Agent.Recorder) -> String {
+        var text = recorder.state
+        if let version = recorder.version { text += " " + version }
+        if let seconds = recorder.newestAgeSeconds { text += ", newest \(age(seconds)) old" }
+        return text
     }
 
     static func table(_ snapshot: FleetSnapshot) -> String {
@@ -621,6 +630,9 @@ public enum FleetCLI {
                 text += "skill: \(skill.path) " + (skill.version.map { "version \($0)" } ?? "missing") + "\n"
             }
             text += "agent: \(data.agentVersion)\n"
+            if let recorder = server.recorder {
+                text += "recorder: \(recorderText(recorder))\n"
+            }
         } else {
             text += "agents: this build installs \(data.agentVersion)\n"
         }
@@ -793,13 +805,16 @@ public struct DoctorData: Codable, Sendable, Equatable {
         public var intervalSeconds: Double?
         /// The skill folders the agents here read.
         public var skills: [Skill]
+        /// The recorder FleetBar runs here while the Mac is away.
+        public var recorder: FleetSnapshot.Agent.Recorder?
 
-        public init(name: String, connected: Bool, snapshotAgeSeconds: Double? = nil, intervalSeconds: Double? = nil, skills: [Skill] = []) {
+        public init(name: String, connected: Bool, snapshotAgeSeconds: Double? = nil, intervalSeconds: Double? = nil, skills: [Skill] = [], recorder: FleetSnapshot.Agent.Recorder? = nil) {
             self.name = name
             self.connected = connected
             self.snapshotAgeSeconds = snapshotAgeSeconds
             self.intervalSeconds = intervalSeconds
             self.skills = skills
+            self.recorder = recorder
         }
 
         public struct Skill: Codable, Sendable, Equatable {

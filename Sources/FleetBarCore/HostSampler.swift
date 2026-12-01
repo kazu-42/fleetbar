@@ -15,11 +15,60 @@ public struct RoundRequest: Sendable, Equatable {
     /// FleetLine), sent with the round so fleetbar on the server answers
     /// for every host; nil when nothing is shared with the server.
     public var fleet: String?
+    /// Whether a server's recorder should run (the setting
+    /// 「Mac が寝ている間もサーバーで記録する」); nil leaves it as it is
+    /// (`--bench`, the tests).
+    public var recorder: Bool?
+    /// The start of the newest ten-minute bucket FleetBar has for the host:
+    /// a server's recorder is asked for what it kept from then on, once a
+    /// connection is made and every hour after. nil asks for nothing.
+    public var historySince: Date?
 
-    public init(processes: Bool, detail: Bool = false, fleet: String? = nil) {
+    public init(processes: Bool, detail: Bool = false, fleet: String? = nil, recorder: Bool? = nil, historySince: Date? = nil) {
         self.processes = processes
         self.detail = detail
         self.fleet = fleet
+        self.recorder = recorder
+        self.historySince = historySince
+    }
+}
+
+/// A server's recorder as FleetBar last saw it.
+public struct RecorderState: Sendable, Equatable {
+    public enum Service: Sendable, Equatable {
+        case running
+        /// Installed, but the service manager does not run it.
+        case stopped
+        /// Switched off: the service and its history are removed.
+        case off
+        /// A system without a service manager FleetBar knows.
+        case unsupported
+        case failed(String)
+    }
+
+    public var service: Service
+    /// What the recorder said about itself when FleetBar last asked; nil
+    /// when it did not answer.
+    public var status: RecorderStatus?
+    /// When FleetBar last asked.
+    public var checked: Date?
+
+    public init(service: Service, status: RecorderStatus? = nil, checked: Date? = nil) {
+        self.service = service
+        self.status = status
+        self.checked = checked
+    }
+
+    /// As `fleetbar status` and `doctor` show it.
+    public func snapshot(now: Date) -> FleetSnapshot.Agent.Recorder {
+        switch service {
+        case .running:
+            status.map { FleetSnapshot.Agent.Recorder(running: $0, now: now) } ?? FleetSnapshot.Agent.Recorder(state: "running")
+        case .stopped: FleetSnapshot.Agent.Recorder(state: "stopped")
+        case .off: FleetSnapshot.Agent.Recorder(state: "off")
+        case .unsupported: FleetSnapshot.Agent.Recorder(state: "unsupported")
+        case let .failed(reason): FleetSnapshot.Agent.Recorder(state: "failed", problem: reason)
+        }
     }
 }
 
@@ -34,13 +83,27 @@ public struct RoundReport: Sendable, Equatable {
     public var agentStatus: AgentStatus?
     /// fleetbar for the server's own agents, once checked.
     public var companions: AgentCompanions?
+    /// The server's recorder, once checked.
+    public var recorder: RecorderState?
+    /// Buckets the server's recorder kept, fetched in this round.
+    public var backfill: [HistoryBucket]?
 
-    public init(result: RoundResult, started: Date, duration: Double, agentStatus: AgentStatus? = nil, companions: AgentCompanions? = nil) {
+    public init(
+        result: RoundResult,
+        started: Date,
+        duration: Double,
+        agentStatus: AgentStatus? = nil,
+        companions: AgentCompanions? = nil,
+        recorder: RecorderState? = nil,
+        backfill: [HistoryBucket]? = nil
+    ) {
         self.result = result
         self.started = started
         self.duration = duration
         self.agentStatus = agentStatus
         self.companions = companions
+        self.recorder = recorder
+        self.backfill = backfill
     }
 }
 
@@ -52,6 +115,10 @@ public protocol HostSampler: AnyObject {
     var agentStatus: AgentStatus? { get }
     /// fleetbar for the server's own agents; nil until checked.
     var companions: AgentCompanions? { get }
+    /// The server's recorder; nil until checked.
+    var recorder: RecorderState? { get }
+    /// Buckets a server's recorder kept, fetched since the last call.
+    func takeBackfill() -> [HistoryBucket]?
     /// Ends whatever the sampler keeps running between rounds (an agent's
     /// stream), once the host's loop is over.
     func shutdown() async
@@ -60,6 +127,8 @@ public protocol HostSampler: AnyObject {
 public extension HostSampler {
     var agentStatus: AgentStatus? { nil }
     var companions: AgentCompanions? { nil }
+    var recorder: RecorderState? { nil }
+    func takeBackfill() -> [HistoryBucket]? { nil }
     func shutdown() async {}
 }
 
@@ -200,7 +269,15 @@ public func runHostLoop(
         if Task.isCancelled { break }
         let elapsed = clock.now - start
         let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
-        await deliver(RoundReport(result: result, started: started, duration: seconds, agentStatus: sampler.agentStatus, companions: sampler.companions))
+        await deliver(RoundReport(
+            result: result,
+            started: started,
+            duration: seconds,
+            agentStatus: sampler.agentStatus,
+            companions: sampler.companions,
+            recorder: sampler.recorder,
+            backfill: sampler.takeBackfill()
+        ))
     }
     await sampler.shutdown()
 }

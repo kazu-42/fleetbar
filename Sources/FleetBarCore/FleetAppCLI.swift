@@ -221,6 +221,14 @@ extension FleetCLI {
                         if let problem = host.agent?.problem {
                             problems.append(.init(code: "SERVER_CLI_FAILED", severity: "warning", message: "fleetbar for \(host.name)'s agents could not be installed there: \(problem).", hint: "FleetBar tries again when it next connects to the host."))
                         }
+                        switch host.agent?.recorder?.state {
+                        case "stopped":
+                            problems.append(.init(code: "RECORDER_NOT_RUNNING", severity: "warning", message: "\(host.name)'s recorder is installed but not running, so the charts keep gaps while the Mac is away.", hint: "FleetBar starts it when it next connects to the host."))
+                        case "failed":
+                            problems.append(.init(code: "RECORDER_FAILED", severity: "warning", message: "\(host.name)'s recorder could not be installed or started: \(host.agent?.recorder?.problem ?? "unknown").", hint: "FleetBar tries again when it next connects to the host."))
+                        default:
+                            break
+                        }
                     }
                 } else {
                     app.running = true

@@ -46,6 +46,9 @@ final class MonitorModel {
     /// fleetbar with its skill there, so the agents on those servers can
     /// use fleetbar too (the default).
     private(set) var fleetSharing: Bool
+    /// 「Mac が寝ている間もサーバーで記録する」: each server read by its
+    /// agent runs the recorder as a user service.
+    private(set) var recorderEnabled: Bool
 
     @ObservationIgnored private var workers: [HostWorker] = []
     @ObservationIgnored private var popoverOpen = false
@@ -66,6 +69,8 @@ final class MonitorModel {
     /// missing file gives: only a list someone wrote removes histories, so
     /// a file that is gone for a moment (an editor saving it) deletes none.
     @ObservationIgnored private var hostsListed = true
+    /// `--bench` and the tests: no recorder is installed or asked.
+    @ObservationIgnored private var headless = false
     @ObservationIgnored private var events: SystemEvents?
     @ObservationIgnored private var snapshotServer: SnapshotServer?
     /// `refresh` requests waiting for rounds to finish.
@@ -78,6 +83,7 @@ final class MonitorModel {
         static let closedInterval = "closedInterval"
         static let agentsEnabled = "agentsEnabled"
         static let fleetSharing = "fleetSharing"
+        static let serverRecorder = "serverRecorder"
     }
 
     /// `controlDirectory` and `agents` replace the app's own for `--bench`,
@@ -89,6 +95,7 @@ final class MonitorModel {
         historyStore = history
         agentsEnabled = agents ?? (defaults.object(forKey: Keys.agentsEnabled) as? Bool ?? true)
         fleetSharing = defaults.object(forKey: Keys.fleetSharing) as? Bool ?? true
+        recorderEnabled = defaults.object(forKey: Keys.serverRecorder) as? Bool ?? true
         openInterval = RefreshPolicy.validated(
             defaults.integer(forKey: Keys.openInterval),
             choices: RefreshPolicy.openChoices,
@@ -153,6 +160,9 @@ final class MonitorModel {
         if isPaused {
             for worker in workers {
                 worker.cancelTimer()
+                // Nothing is read until the resume: the stretch up to its
+                // first round is a gap in the history, however short.
+                worker.historyBreak = true
             }
         } else {
             workers.forEach(kick)
@@ -207,6 +217,17 @@ final class MonitorModel {
         publishCards()
     }
 
+    /// Runs the recorder on the servers, or stops it: from the next round
+    /// on each server's service is installed and started, or stopped and
+    /// removed with its history.
+    func setRecorderEnabled(_ enabled: Bool) {
+        guard enabled != recorderEnabled else { return }
+        recorderEnabled = enabled
+        defaults.set(enabled, forKey: Keys.serverRecorder)
+        logger.info("Server recorder \(enabled ? "on" : "off", privacy: .public)")
+        publishCards()
+    }
+
     func setClosedInterval(_ seconds: Int) {
         guard seconds != closedInterval, RefreshPolicy.closedChoices.contains(seconds) else { return }
         closedInterval = seconds
@@ -257,7 +278,27 @@ final class MonitorModel {
     /// visible detail window runs the detail probes.
     private func kick(_ worker: HostWorker) {
         guard !stopped, pauseReasons.isEmpty, !worker.inFlight else { return }
-        worker.trigger(RoundRequest(processes: popoverOpen, detail: worker.detailVisible, fleet: fleetLine(for: worker)))
+        worker.trigger(request(for: worker, processes: popoverOpen))
+    }
+
+    /// A round for `worker`: the fleet line and, for the app's own servers,
+    /// the recorder setting and where its history starts.
+    private func request(for worker: HostWorker, processes: Bool) -> RoundRequest {
+        let recorder = managesRecorder && agentsEnabled && !worker.host.isLocal
+        return RoundRequest(
+            processes: processes,
+            detail: worker.detailVisible,
+            fleet: fleetLine(for: worker),
+            recorder: recorder ? recorderEnabled : nil,
+            historySince: recorder && recorderEnabled ? worker.historySince : nil
+        )
+    }
+
+    /// The servers' recorders are the app's to install and remove: not a
+    /// `--bench` run's or a test's, nor a `--check-windows` run beside the
+    /// app (it writes no history).
+    private var managesRecorder: Bool {
+        !headless && historyStore?.mode == .write
     }
 
     // MARK: - The fleet for the servers' agents
@@ -341,6 +382,11 @@ final class MonitorModel {
         let failuresBefore = worker.consecutiveFailures
         let closed = worker.record(report)
         historyStore?.append(closed, key: worker.historyKey)
+        if let backfill = report.backfill, !backfill.isEmpty {
+            let taken = worker.backfillHistory(backfill)
+            historyStore?.append(taken, key: worker.historyKey)
+            logger.notice("Took \(taken.count) of the recorder's \(backfill.count) buckets for \(worker.host.name, privacy: .public)")
+        }
         // Debug level costs nothing unless streamed: `log stream --level debug
         // --predicate 'subsystem == "local.fleetbar.FleetBar"'` shows the pace.
         logger.debug("Round \(String(describing: result.outcome), privacy: .public) for \(worker.host.name, privacy: .public), failures \(worker.consecutiveFailures), popover \(self.popoverOpen ? "open" : "closed", privacy: .public)")
@@ -469,6 +515,7 @@ final class MonitorModel {
         for worker in created {
             if let previous = removed.first(where: { $0.historyKey == worker.historyKey }) {
                 worker.adoptHistory(previous.history)
+                worker.historyReady = true
             } else {
                 loadHistory(for: worker)
             }
@@ -489,18 +536,22 @@ final class MonitorModel {
     /// Reads `worker`'s history back in the background and adds it to what
     /// its rounds have put in since.
     private func loadHistory(for worker: HostWorker) {
-        guard let historyStore else { return }
+        guard let historyStore else {
+            worker.historyReady = true
+            return
+        }
         let key = worker.historyKey
         let id = worker.id
         Task.detached(priority: .utility) { [weak self] in
             let buckets = historyStore.load(key: key, now: Date())
-            guard !buckets.isEmpty else { return }
             await self?.history(buckets, loadedFor: id)
         }
     }
 
     private func history(_ buckets: [HistoryBucket], loadedFor id: UUID) {
         guard let worker = workers.first(where: { $0.id == id }) else { return }
+        worker.historyReady = true
+        guard !buckets.isEmpty else { return }
         worker.loadHistory(buckets)
         logger.info("Read \(buckets.count) history buckets of \(worker.host.name, privacy: .public)")
         if worker.detailVisible {
@@ -602,6 +653,7 @@ final class MonitorModel {
     /// hosts.json observers, so nothing changes the pace. False when
     /// `detailHost` is not monitored.
     func startHeadless(popoverOpen open: Bool, detailHost: String? = nil) -> Bool {
+        headless = true
         if open {
             setPopoverOpen(true)
         } else {
@@ -702,6 +754,9 @@ final class MonitorModel {
                     processes: processes
                 )
                 host.agent = worker.agentStatus?.snapshot
+                if let recorder = worker.recorder {
+                    host.agent?.recorder = recorder.snapshot(now: now)
+                }
                 if fleetSharing, let companions = worker.companions {
                     host.agent?.cli = companions.cli
                     host.agent?.skill = companions.skill
@@ -741,7 +796,7 @@ final class MonitorModel {
                     let rounds = worker.counts.rounds
                     worker.lastRefresh = .now
                     if processes { worker.lastProcessRefresh = .now }
-                    worker.trigger(RoundRequest(processes: popoverOpen || processes, detail: worker.detailVisible, fleet: fleetLine(for: worker)))
+                    worker.trigger(request(for: worker, processes: popoverOpen || processes))
                     waiting.append((worker, rounds))
                 }
             }

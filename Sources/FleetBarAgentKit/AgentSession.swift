@@ -10,14 +10,18 @@ extension LinuxSampler: AgentRoundSource {}
 /// Answers request lines with reply lines. Every line is checked before
 /// anything is read for it; a line that is not exactly a request gets an
 /// error reply and changes nothing. A `fleet` line goes to `fleet` and gets
-/// no reply unless it is refused.
+/// no reply unless it is refused; a `history` line to `history`.
 public final class AgentSession {
+    public typealias History = @Sendable (AgentHistoryRequest) async -> AgentHistory
+
     private let source: any AgentRoundSource
     private let fleet: AgentFleet?
+    private let history: History?
 
-    public init(source: any AgentRoundSource, fleet: AgentFleet? = nil) {
+    public init(source: any AgentRoundSource, fleet: AgentFleet? = nil, history: History? = nil) {
         self.source = source
         self.fleet = fleet
+        self.history = history
     }
 
     /// The reply line (without its newline) to one request line; nil for a
@@ -26,6 +30,16 @@ public final class AgentSession {
         if line.starts(with: FleetLine.prefix.utf8) {
             guard let fleet else { return AgentLines.encode(AgentReply(id: nil, error: "this stream takes no fleet line")) }
             return fleet.receive(line.dropFirst(FleetLine.prefix.utf8.count)).map { AgentLines.encode(AgentReply(id: nil, error: $0)) }
+        }
+        if line.starts(with: (AgentHistoryRequest.keyword + " ").utf8) {
+            let request: AgentHistoryRequest
+            do {
+                request = try AgentHistoryRequest.parse(line)
+            } catch {
+                return AgentLines.encode(AgentReply(id: nil, error: error.message))
+            }
+            guard let history else { return AgentLines.encode(AgentReply(id: request.id, error: "this agent keeps no history")) }
+            return AgentLines.encode(AgentReply(id: request.id, history: await history(request)))
         }
         let request: AgentRequest
         do {

@@ -171,6 +171,15 @@ public enum FleetSystem {
         return slash == path.startIndex ? "/" : String(path[..<slash])
     }
 
+    /// This build runs on a Mac.
+    public static var isDarwin: Bool {
+        #if os(macOS)
+        true
+        #else
+        false
+        #endif
+    }
+
     /// Whether `path` names a file this user may run.
     public static func isExecutable(_ path: String) -> Bool {
         access(path, X_OK) == 0

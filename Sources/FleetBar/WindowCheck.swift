@@ -99,7 +99,14 @@ enum WindowCheck {
             return failed ? 1 : 0
         }
 
-        // One host of each kind, each in its own window.
+        // One host of each kind, each in its own window. A server's kind
+        // comes from its reading: wait for every server's first one (or its
+        // failure), or a Linux server read late passes for a Mac.
+        watchdog.arm("waiting for the hosts' first readings", seconds: stepLimit)
+        let readings = ContinuousClock.now + .seconds(15)
+        while model.cards.contains(where: { $0.reading == nil && $0.consecutiveFailures == 0 }), ContinuousClock.now < readings {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
         let hosts = hostsOfEachKind(model.cards)
         guard !hosts.isEmpty else {
             log("no host to open a detail window for")
@@ -172,8 +179,8 @@ enum WindowCheck {
             watchdog.arm("checking and capturing \(range.label)", seconds: stepLimit)
             for entry in windows {
                 let turned = model.requestedRanges[entry.host] == nil
-                let buckets = model.details[entry.host]?.history.chartBuckets(range, now: Date()) ?? []
-                log("range \(entry.host) / \(range.label): \(buckets.count) buckets, \(buckets.filter { $0.source == .recorder }.count) from a recorder — \(turned ? "PASS" : "FAIL: did not turn to it")")
+                let buckets = model.details[entry.host]?.history.longRange(range, now: Date())
+                log("range \(entry.host) / \(range.label): \(buckets?.own.count ?? 0) buckets, \(buckets?.recorded.count ?? 0) from a recorder — \(turned ? "PASS" : "FAIL: did not turn to it")")
                 failed = !turned || failed
                 failed = checkPane(entry.window, host: entry.host, module: .cpu, model: model, roundsBefore: rounds[entry.host] ?? 0) || failed
             }

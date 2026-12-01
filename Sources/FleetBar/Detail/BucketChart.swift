@@ -12,26 +12,31 @@ import SwiftUI
 /// What the panes draw over a long range instead of the rounds.
 struct LongRangeHistory {
     var range: HistoryRange
-    /// The range's buckets as stored.
-    var buckets: [HistoryBucket]
-    /// The same, merged for the charts (`ChartBuckets`).
+    /// FleetBar's own buckets of the range: what the connection history
+    /// counts.
+    var rounds: [HistoryBucket]
+    /// A server recorder's buckets of the range.
+    var recorded: [HistoryBucket]
+    /// Both, merged for the charts (`ChartBuckets.chart`).
     var chart: [ChartBucket]
 
     init?(_ history: HostHistory, range: HistoryRange, now: Date) {
         guard range.tier != nil else { return nil }
-        self.init(range: range, buckets: history.chartBuckets(range, now: now), now: now)
+        let (own, recorded) = history.longRange(range, now: now)
+        self.init(range: range, own: own, recorded: recorded, now: now)
     }
 
-    init(range: HistoryRange, buckets: [HistoryBucket], now: Date) {
+    init(range: HistoryRange, own: [HistoryBucket], recorded: [HistoryBucket] = [], now: Date) {
         self.range = range
-        self.buckets = buckets
-        chart = ChartBuckets.merge(buckets, span: now.addingTimeInterval(-range.seconds) ... now)
+        rounds = own
+        self.recorded = recorded
+        chart = ChartBuckets.chart(own: own, recorded: recorded, span: now.addingTimeInterval(-range.seconds) ... now)
     }
 
-    /// FleetBar's own buckets, without a server recorder's: what the
-    /// connection history counts.
-    var rounds: [HistoryBucket] {
-        buckets.filter { $0.source == .rounds }
+    /// Every bucket of the range, FleetBar's and a recorder's: for the
+    /// charts' scales.
+    var buckets: [HistoryBucket] {
+        rounds + recorded
     }
 
     /// How the charts draw the buckets, for the sections' notes.
@@ -39,7 +44,7 @@ struct LongRangeHistory {
         let tier = range.tier ?? .minute
         let minutes = Int(tier.duration) / 60 * ChartBuckets.groupSize(tier, span: range.seconds, limit: ChartBuckets.limit)
         var text = "線は\(minutes)分ごとの平均、帯はその間の最小〜最大。灰色はデータのない時間です"
-        if buckets.contains(where: { $0.source == .recorder }) {
+        if chart.contains(where: { $0.source == .recorder }) {
             text += "。破線はサーバーが記録した10分ごとの平均です"
         }
         return text

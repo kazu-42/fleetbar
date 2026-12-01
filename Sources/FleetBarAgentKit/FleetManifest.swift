@@ -322,7 +322,15 @@ enum FleetSchemas {
         "cli": type("string", "fleetbar's version on the server, for its own agents."),
         "skill": type("string", "The fleetbar skill's version in the server's skill folders."),
         "problem": type("string", "Why fleetbar or its skill could not be installed there."),
+        "recorder": recorder,
     ], required: ["state"], description: "A server's FleetBar agent.")
+
+    static let recorder = object([
+        "state": values(["running", "stopped", "off", "unsupported", "failed"]),
+        "version": type("string", "The agent version the recorder runs."),
+        "newestAgeSeconds": type("number", "Seconds since its newest ten-minute bucket was complete."),
+        "problem": type("string", "Why it could not be installed or started."),
+    ], required: ["state"], description: "The recorder FleetBar runs on the server while the Mac is away.")
 
     static let headroom = object([
         "freeCores": type("number", "Logical CPUs less the 1-minute load, at least 0."),
@@ -437,6 +445,7 @@ enum FleetSchemas {
             "snapshotAgeSeconds": type("number"),
             "intervalSeconds": type("number"),
             "skills": array(object(["path": type("string"), "version": type("string")], required: ["path"])),
+            "recorder": recorder,
         ], required: ["name", "connected", "skills"], description: "On a server only."),
     ], required: ["healthy", "app", "cli", "agentVersion", "hosts", "problems"])
 

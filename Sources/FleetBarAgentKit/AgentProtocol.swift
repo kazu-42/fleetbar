@@ -24,7 +24,7 @@ import Foundation
 public enum AgentProtocol {
     /// The agent's version. FleetBar installs its own copy of the agent on a
     /// host whose agent reports another one, so the two always match.
-    public static let version = "1.1.0"
+    public static let version = "1.2.0"
     /// Changes with the meaning of a line, so a FleetBar and an agent that
     /// do not share it never read each other's.
     public static let protocolVersion = 2
@@ -161,16 +161,18 @@ public struct AgentHello: Codable, Sendable, Equatable {
     }
 }
 
-/// The answer to one request: its round, or why there is none.
+/// The answer to one request: its round or history, or why there is none.
 public struct AgentReply: Codable, Sendable, Equatable {
     /// The request's id; nil when the request could not be read at all.
     public var id: Int?
     public var round: AgentRound?
+    public var history: AgentHistory?
     public var error: String?
 
-    public init(id: Int?, round: AgentRound? = nil, error: String? = nil) {
+    public init(id: Int?, round: AgentRound? = nil, history: AgentHistory? = nil, error: String? = nil) {
         self.id = id
         self.round = round
+        self.history = history
         self.error = error
     }
 }

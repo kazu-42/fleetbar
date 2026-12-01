@@ -219,10 +219,38 @@ public enum AgentInstaller {
     }
 
     static let unameScript = "uname -sm"
-    static let uploadScript = #"umask 077; mkdir -p "$HOME/.local/bin" && cat > "$HOME/.local/bin/.fleetbar-agent.partial""#
-    static let checksumScript = #"f="$HOME/.local/bin/.fleetbar-agent.partial"; if command -v sha256sum >/dev/null 2>&1; then sha256sum "$f"; else shasum -a 256 "$f"; fi"#
-    static let activateScript = #"cd "$HOME/.local/bin" && chmod 755 .fleetbar-agent.partial && mv -f .fleetbar-agent.partial fleetbar-agent"#
-    static let cleanupScript = #"rm -f "$HOME/.local/bin/.fleetbar-agent.partial""#
+
+    // Each install uploads under a name of its own (`token`), so two
+    // installs at once (the app and a --check-windows run beside it, or two
+    // Macs) never check or move each other's file: each checks its own and
+    // renames it into place in one step. A file left by an install that
+    // died on the way goes with the next one, after an hour.
+
+    /// A fresh token: eight hex digits, safe in a shell word.
+    public static func token() -> String {
+        String(UUID().uuidString.prefix(8)).lowercased()
+    }
+
+    static func partial(_ token: String) -> String {
+        ".fleetbar-agent.partial." + token
+    }
+
+    static func uploadScript(_ token: String) -> String {
+        #"umask 077; mkdir -p "$HOME/.local/bin" && cd "$HOME/.local/bin" && { find . -maxdepth 1 -name '.fleetbar-agent.partial*' -mmin +60 -exec rm -f {} + 2>/dev/null; cat > "\#(partial(token))"; }"#
+    }
+
+    static func checksumScript(_ token: String) -> String {
+        #"f="$HOME/.local/bin/\#(partial(token))"; if command -v sha256sum >/dev/null 2>&1; then sha256sum "$f"; else shasum -a 256 "$f"; fi"#
+    }
+
+    static func activateScript(_ token: String) -> String {
+        #"cd "$HOME/.local/bin" && chmod 755 \#(partial(token)) && mv -f \#(partial(token)) fleetbar-agent"#
+    }
+
+    static func cleanupScript(_ token: String) -> String {
+        #"rm -f "$HOME/.local/bin/\#(partial(token))""#
+    }
+
     /// The installed agent's SHA-256: an agent that reports this build's
     /// version may still be another build of it.
     static let installedChecksumScript = #"f="$HOME/.local/bin/fleetbar-agent"; if command -v sha256sum >/dev/null 2>&1; then sha256sum "$f"; else shasum -a 256 "$f"; fi"#
@@ -233,7 +261,7 @@ public enum AgentInstaller {
         return result.output.split(whereSeparator: \.isWhitespace).first.map { $0.lowercased() }
     }
 
-    public static func install(on remote: any AgentRemote, from bundle: AgentBundle) async -> Outcome {
+    public static func install(on remote: any AgentRemote, from bundle: AgentBundle, token: String = token()) async -> Outcome {
         let uname = await remote.run(unameScript, input: nil)
         let platform = uname.output.trimmingCharacters(in: .whitespacesAndNewlines)
         guard uname.status == 0, !platform.isEmpty else {
@@ -245,19 +273,19 @@ public enum AgentInstaller {
         guard let binary = bundle.binary(forUname: platform) else {
             return .unsupported("このビルドに \(platform) 用のエージェントがありません")
         }
-        let upload = await remote.run(uploadScript, input: binary.url)
+        let upload = await remote.run(uploadScript(token), input: binary.url)
         guard upload.status == 0 else {
-            _ = await remote.run(cleanupScript, input: nil)
+            _ = await remote.run(cleanupScript(token), input: nil)
             return .failed("転送できません" + detail(upload))
         }
-        let checksum = await remote.run(checksumScript, input: nil)
+        let checksum = await remote.run(checksumScript(token), input: nil)
         guard digest(checksum) == binary.sha256 else {
-            _ = await remote.run(cleanupScript, input: nil)
+            _ = await remote.run(cleanupScript(token), input: nil)
             return .failed(checksum.status == 0 ? "チェックサムが一致しません" : "チェックサムを計算できません" + detail(checksum))
         }
-        let activate = await remote.run(activateScript, input: nil)
+        let activate = await remote.run(activateScript(token), input: nil)
         guard activate.status == 0 else {
-            _ = await remote.run(cleanupScript, input: nil)
+            _ = await remote.run(cleanupScript(token), input: nil)
             return .failed("配置できません" + detail(activate))
         }
         return .installed
@@ -277,26 +305,27 @@ public enum AgentInstaller {
     /// ~/.local/bin/fleetbar → fleetbar-agent, only where nothing is.
     static let linkScript = #"cd "$HOME/.local/bin" && [ ! -e fleetbar ] && [ ! -L fleetbar ] && ln -s fleetbar-agent fleetbar"#
 
-    /// A skill file arrives under a temporary name in its folder.
-    static func skillUploadScript(_ destination: String) -> String {
+    /// A skill file arrives under a temporary name of this install's in its
+    /// folder…
+    static func skillUploadScript(_ destination: String, token: String) -> String {
         let directory = (destination as NSString).deletingLastPathComponent
         let name = (destination as NSString).lastPathComponent
-        return #"umask 077; mkdir -p "$HOME/\#(directory)" && cat > "$HOME/\#(directory)/.\#(name).partial""#
+        return #"umask 077; mkdir -p "$HOME/\#(directory)" && cat > "$HOME/\#(directory)/.\#(name).partial.\#(token)""#
     }
 
     /// …and replaces the old one only when its SHA-256 is this build's.
-    static func skillActivateScript(_ destination: String, sha256: String) -> String {
+    static func skillActivateScript(_ destination: String, sha256: String, token: String) -> String {
         let directory = (destination as NSString).deletingLastPathComponent
         let name = (destination as NSString).lastPathComponent
         return #"sum() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d" " -f1; }; "#
-            + #"f="$HOME/\#(directory)/.\#(name).partial"; if [ "$(sum "$f")" = "\#(sha256)" ]; then mv -f "$f" "$HOME/\#(destination)"; else rm -f "$f"; exit 1; fi"#
+            + #"f="$HOME/\#(directory)/.\#(name).partial.\#(token)"; if [ "$(sum "$f")" = "\#(sha256)" ]; then mv -f "$f" "$HOME/\#(destination)"; else rm -f "$f"; exit 1; fi"#
     }
 
     /// Links ~/.local/bin/fleetbar to the agent and copies the fleetbar
     /// skill into the folders the server's agents read, each file checked
     /// against this build's SHA-256, and touches nothing else: a fleetbar
     /// or a skill folder that is not FleetBar's is left as it is.
-    public static func installCompanions(on remote: any AgentRemote, skills: SkillBundle?) async -> AgentCompanions {
+    public static func installCompanions(on remote: any AgentRemote, skills: SkillBundle?, token: String = token()) async -> AgentCompanions {
         let files = skills?.files ?? []
         let destinations = ServerPaths.skillFolders.flatMap { folder in files.map { (folder: folder, file: $0) } }
         let check = await remote.run(companionCheckScript(files: destinations.map { "\($0.folder)/\($0.file.path)" }), input: nil)
@@ -333,8 +362,8 @@ public enum AgentInstaller {
         for (folder, file) in destinations where !linkedFolders.contains(folder) {
             let destination = "\(folder)/\(file.path)"
             guard hashes[destination] != file.sha256 else { continue }
-            let upload = await remote.run(skillUploadScript(destination), input: file.url)
-            let activated = upload.status == 0 ? await remote.run(skillActivateScript(destination, sha256: file.sha256), input: nil) : upload
+            let upload = await remote.run(skillUploadScript(destination, token: token), input: file.url)
+            let activated = upload.status == 0 ? await remote.run(skillActivateScript(destination, sha256: file.sha256, token: token), input: nil) : upload
             if activated.status != 0 {
                 skillInstalled = false
                 problems.append("~/\(destination) を置けません" + detail(activated))
@@ -391,6 +420,30 @@ public final class AgentHostSampler: HostSampler {
     private var companionsChecked = false
     public private(set) var status: AgentStatus
     public private(set) var companions: AgentCompanions?
+    /// `uname -s` of the connected agent, from its hello line.
+    private var kernel: String?
+    /// When the recorder is asked for its buckets next (the clock's
+    /// seconds): at once on a connection, then every hour.
+    private var nextHistory: Double = 0
+    /// The recorder setting applied on this connection.
+    private var recorderApplied: Bool?
+    /// The recorder was asked for its buckets on this connection: only then
+    /// is its service installed or restarted, so a restart never drops
+    /// buckets FleetBar has not fetched.
+    private var historyAsked = false
+    /// Just after the ten minutes this connection began in, on `clock`:
+    /// the recorder is asked again then, for the gap's last edge.
+    private var resumeEdge: Double?
+    /// This connection installed the agent: a recorder still runs the file
+    /// it replaced.
+    private var agentReplaced = false
+    private var backfill: [HistoryBucket]?
+    public private(set) var recorder: RecorderState?
+    /// A recorder's history comes within this many seconds.
+    static let historyTimeout: Double = 15
+    /// How often a connected server's recorder is asked again, for its
+    /// state (and anything FleetBar missed).
+    static let historyInterval: Double = 3_600
 
     public init(
         remote: any AgentRemote,
@@ -417,11 +470,17 @@ public final class AgentHostSampler: HostSampler {
         guard enabled else { return await fallback.sample(request) }
         if channel == nil, clock() >= retryAt {
             switch await connect() {
-            case let .connected(channel, version):
+            case let .connected(channel, version, kernel, installed):
                 self.channel = channel
                 channel.setEventHandler(events)
                 link?.attach(channel)
                 companionsChecked = false
+                self.kernel = kernel
+                agentReplaced = installed
+                nextHistory = 0
+                recorderApplied = nil
+                historyAsked = false
+                resumeEdge = nil
                 status = .inUse(version: version)
                 failures = 0
             case .unreachable:
@@ -434,6 +493,16 @@ public final class AgentHostSampler: HostSampler {
             if request.fleet != nil, !companionsChecked {
                 companionsChecked = true
                 companions = await AgentInstaller.installCompanions(on: remote, skills: bundle.skills)
+            }
+            // What the recorder kept while FleetBar was away comes first, from
+            // the recorder that ran then; then the setting is applied (which
+            // restarts a recorder of another version).
+            if request.recorder == true, let since = request.historySince, clock() >= nextHistory {
+                await exchangeHistory(since: since, on: channel)
+            }
+            if let wanted = request.recorder, recorderApplied != wanted, !wanted || historyAsked {
+                recorderApplied = wanted
+                await applyRecorder(wanted)
             }
             switch await exchange(request, on: channel) {
             case let .round(round):
@@ -450,6 +519,11 @@ public final class AgentHostSampler: HostSampler {
             }
         }
         return await fallback.sample(request)
+    }
+
+    public func takeBackfill() -> [HistoryBucket]? {
+        defer { backfill = nil }
+        return backfill
     }
 
     public func shutdown() async {
@@ -477,7 +551,8 @@ public final class AgentHostSampler: HostSampler {
     // MARK: - Connecting
 
     private enum Connection {
-        case connected(any AgentChannel, version: String)
+        /// `installed`: the agent was installed on the way.
+        case connected(any AgentChannel, version: String, kernel: String, installed: Bool)
         /// ssh could not reach the host at all.
         case unreachable
         /// The host answers but its agent cannot be used; retry after the
@@ -501,7 +576,7 @@ public final class AgentHostSampler: HostSampler {
                 }
                 if hello.isCurrent {
                     guard !installed, await isAnotherBuild(hello) else {
-                        return .connected(channel, version: hello.version)
+                        return .connected(channel, version: hello.version, kernel: hello.kernel, installed: installed)
                     }
                     Self.logger.notice("Agent \(hello.version, privacy: .public) is another build; installing")
                     _ = await channel.close()
@@ -604,6 +679,108 @@ public final class AgentHostSampler: HostSampler {
                 return await ended(channel)
             }
         }
+    }
+
+    // MARK: - The recorder
+
+    /// Asks the agent for the buckets the server's recorder kept from
+    /// `since` on; they wait for the host's loop (`takeBackfill`), the
+    /// recorder's state goes to `recorder`. A reply that does not come, or
+    /// an agent that knows no history, leaves both as they are.
+    private func exchangeHistory(since: Date, on channel: any AgentChannel) async {
+        // Hourly, but first once the ten minutes FleetBar came back in are
+        // over, so a gap's last edge fills within minutes.
+        let now = clock()
+        if !historyAsked {
+            let wall = Date().timeIntervalSince1970
+            let duration = HistoryTier.tenMinutes.duration
+            resumeEdge = now + duration - wall.truncatingRemainder(dividingBy: duration) + 60
+        }
+        var wait = Self.historyInterval
+        if let edge = resumeEdge {
+            if edge > now {
+                wait = min(wait, edge - now)
+            } else {
+                resumeEdge = nil
+            }
+        }
+        nextHistory = now + wait
+        historyAsked = true
+        let id = nextID
+        nextID = nextID >= AgentRequest.maximumID ? 1 : nextID + 1
+        let started = clock()
+        guard channel.send(AgentHistoryRequest(id: id, since: Int64(since.timeIntervalSince1970.rounded(.down))).line) else { return }
+        let deadline = started + Self.historyTimeout
+        while true {
+            switch await channel.readLine(timeout: max(0.1, deadline - clock())) {
+            case let .line(text):
+                guard let reply = try? AgentLines.decode(AgentReply.self, from: text) else { return }
+                // An agent that refuses the line answers without an id.
+                if reply.id == nil, reply.error != nil { return }
+                guard reply.id == id else { continue }
+                guard let history = reply.history else { return }
+                let now = Date()
+                let buckets = history.buckets(since: since, now: now)
+                backfill = (backfill ?? []) + buckets
+                var state = recorder ?? RecorderState(service: history.recorder == nil ? .stopped : .running)
+                if history.recorder != nil { state.service = .running }
+                state.status = history.recorder
+                state.checked = now
+                recorder = state
+                Self.logger.notice("Recorder answered with \(buckets.count, privacy: .public) buckets of \(text.utf8.count, privacy: .public) bytes in \(Int((self.clock() - started) * 1000), privacy: .public) ms")
+                return
+            case .timedOut, .ended:
+                return
+            }
+        }
+    }
+
+    /// Installs and starts the recorder's service (`RecorderUnit`), or
+    /// stops it and removes it with its history.
+    private func applyRecorder(_ wanted: Bool) async {
+        guard let kernel, let platform = RecorderUnit.Platform(kernel: kernel) else {
+            recorder = RecorderState(service: .unsupported)
+            return
+        }
+        guard wanted else {
+            let result = await remote.run(RecorderUnit.disableScript(platform), input: nil)
+            recorder = RecorderState(service: Self.lastLine(result) == "removed" ? .off : .failed(Self.detail(result)), checked: Date())
+            return
+        }
+        let text = RecorderUnit.text(platform)
+        let sha256 = SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+        // A recorder still running an agent this build replaced.
+        let restart = agentReplaced || recorder?.status.map { $0.version != AgentProtocol.version } ?? false
+        let file = FileManager.default.temporaryDirectory.appending(path: "fleetbar-recorder-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: file) }
+        do {
+            try Data(text.utf8).write(to: file)
+        } catch {
+            recorder = RecorderState(service: .failed("一時ファイルを書けません"), checked: Date())
+            return
+        }
+        let result = await remote.run(RecorderUnit.enableScript(platform, sha256: sha256, restart: restart), input: file)
+        var state = recorder ?? RecorderState(service: .stopped)
+        switch Self.lastLine(result) {
+        case "active": state.service = .running
+        case "inactive": state.service = .stopped
+        default: state.service = .failed(Self.detail(result))
+        }
+        // Its state once it has had time to start: soon, not in an hour.
+        nextHistory = min(nextHistory, clock() + 30)
+        state.checked = Date()
+        recorder = state
+        Self.logger.notice("Recorder on the host: \(String(describing: state.service), privacy: .public)")
+    }
+
+    private static func lastLine(_ result: ProcessResult) -> String? {
+        result.output.split(whereSeparator: \.isNewline).last.map(String.init)
+    }
+
+    private static func detail(_ result: ProcessResult) -> String {
+        let line = (result.errorOutput.split(whereSeparator: \.isNewline).first ?? result.output.split(whereSeparator: \.isNewline).last).map { String($0.prefix(120)) }
+        let status = result.status.map { "終了コード \($0)" } ?? "シグナルで終了"
+        return line.map { "\($0)（\(status)）" } ?? status
     }
 
     private func ended(_ channel: any AgentChannel) async -> Exchange {

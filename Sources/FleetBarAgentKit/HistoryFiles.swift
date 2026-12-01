@@ -63,27 +63,34 @@ public struct HistoryFiles: Sendable {
     }
 
     /// The buckets of `tier` that start at `since` or later, lines of the
-    /// same bucket added up, oldest first; the newest `limit` when there
-    /// are more.
+    /// same bucket added up, oldest first (FleetBar's own before a
+    /// recorder's of the same stretch, which is a bucket of its own); the
+    /// newest `limit` when there are more.
     public func read(_ tier: HistoryTier, since: Date, limit: Int = .max) -> [HistoryBucket] {
         let firstDay = Self.day(of: since)
-        var buckets: [Date: HistoryBucket] = [:]
+        var buckets: [BucketKey: HistoryBucket] = [:]
         for (name, day) in files(of: tier) where day >= firstDay {
             guard let text = FleetSystem.readFile(directory + "/" + name, limit: 64 << 20) else { continue }
             for line in text.split(separator: "\n") {
                 guard let bucket = HistoryBucket(line: line, tier: tier), bucket.start >= since else { continue }
-                if var known = buckets[bucket.start] {
-                    // The recorder's and FleetBar's own never mix in a file:
-                    // a line of either adds to the bucket as it is.
+                let key = BucketKey(start: bucket.start, source: bucket.source)
+                // Several lines of one bucket (a round after a restart, a
+                // recorder's short test interval) add up.
+                if var known = buckets[key] {
                     known.merge(bucket)
-                    buckets[bucket.start] = known
+                    buckets[key] = known
                 } else {
-                    buckets[bucket.start] = bucket
+                    buckets[key] = bucket
                 }
             }
         }
-        let sorted = buckets.values.sorted { $0.start < $1.start }
+        let sorted = buckets.values.sorted { ($0.start, $0.source == .rounds ? 0 : 1) < ($1.start, $1.source == .rounds ? 0 : 1) }
         return sorted.count > limit ? Array(sorted.suffix(limit)) : sorted
+    }
+
+    private struct BucketKey: Hashable {
+        var start: Date
+        var source: HistoryBucket.Source
     }
 
     /// The folder and everything in it.
