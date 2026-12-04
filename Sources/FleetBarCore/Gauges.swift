@@ -127,20 +127,41 @@ public enum ConnectivityGrid {
         return Array(repeating: .none, count: count - recent.count) + recent
     }
 
+    /// This Mac's last `count` rounds, oldest first: up, down, or no data
+    /// (no path yet, no server round to tell).
+    public static func cells(links: [Bool?], count: Int) -> [ConnectivityCell] {
+        guard count > 0 else { return [] }
+        let recent = links.suffix(count).map { link -> ConnectivityCell in
+            link.map { $0 ? .answered : .failed } ?? .none
+        }
+        return Array(repeating: .none, count: count - recent.count) + recent
+    }
+
     /// The same from a long range's history buckets: a cell with a bucket
     /// that has a round the host did not answer is failed, one whose
     /// buckets' rounds were all answered answered, one without empty.
-    public static func cells(_ buckets: [HistoryBucket], span: ClosedRange<Date>, count: Int) -> [ConnectivityCell] {
+    /// `local`: This Mac's, whose cells follow its way out (`link`): failed
+    /// with a round without one, answered when every round had it, empty
+    /// without a verdict (asleep, FleetBar not running, history from
+    /// before).
+    public static func cells(_ buckets: [HistoryBucket], span: ClosedRange<Date>, count: Int, local: Bool = false) -> [ConnectivityCell] {
         guard count > 0 else { return [] }
         var cells = Array(repeating: ConnectivityCell.none, count: count)
         let length = span.upperBound.timeIntervalSince(span.lowerBound)
         guard length > 0 else { return cells }
         for bucket in buckets where bucket.rounds > 0 && bucket.end > span.lowerBound && bucket.start <= span.upperBound {
+            let failed: Bool
+            if local {
+                guard let link = bucket[.link] else { continue }
+                failed = link.min < 1
+            } else {
+                failed = bucket.answered < bucket.rounds
+            }
             let first = max(0, Int(bucket.start.timeIntervalSince(span.lowerBound) / length * Double(count)))
             let last = min(count - 1, Int((bucket.end.timeIntervalSince(span.lowerBound) - 0.001) / length * Double(count)))
             guard first <= last else { continue }
             for index in first ... last {
-                if bucket.answered < bucket.rounds {
+                if failed {
                     cells[index] = .failed
                 } else if cells[index] == .none {
                     cells[index] = .answered
@@ -153,15 +174,24 @@ public enum ConnectivityGrid {
     /// `span` cut into `count` equal buckets, oldest first. A bucket with a
     /// failed round is failed, one with only answered rounds answered, and
     /// one without rounds empty; rounds outside `span` are left out.
-    public static func buckets(_ samples: [HistorySample], span: ClosedRange<Date>, count: Int) -> [ConnectivityCell] {
+    /// `local`: This Mac's, by its way out in each round (`link`); a round
+    /// without a verdict counts as none.
+    public static func buckets(_ samples: [HistorySample], span: ClosedRange<Date>, count: Int, local: Bool = false) -> [ConnectivityCell] {
         guard count > 0 else { return [] }
         var cells = Array(repeating: ConnectivityCell.none, count: count)
         let length = span.upperBound.timeIntervalSince(span.lowerBound)
         guard length > 0 else { return cells }
         for sample in samples where span.contains(sample.date) {
+            let up: Bool
+            if local {
+                guard let link = sample.link else { continue }
+                up = link
+            } else {
+                up = sample.answered
+            }
             let position = sample.date.timeIntervalSince(span.lowerBound) / length
             let index = min(count - 1, Int(position * Double(count)))
-            if !sample.answered {
+            if !up {
                 cells[index] = .failed
             } else if cells[index] == .none {
                 cells[index] = .answered

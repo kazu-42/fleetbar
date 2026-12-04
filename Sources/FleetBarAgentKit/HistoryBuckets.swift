@@ -29,6 +29,10 @@ public enum HistorySeries: Int, CaseIterable, Sendable {
     /// longer closed interval, Low Power Mode); a longer one (asleep, quit,
     /// relaunched) is a gap.
     case roundSpacing
+    /// This Mac's way out in a round (`LocalLink`): 1 up, 0 down. A
+    /// bucket whose least is 0 had a round without a way out; servers have
+    /// none.
+    case link
 
     /// Its name in the history files.
     public var code: String {
@@ -52,6 +56,7 @@ public enum HistorySeries: Int, CaseIterable, Sendable {
         case .diskWrite: "dw"
         case .roundTrip: "rt"
         case .roundSpacing: "iv"
+        case .link: "ln"
         }
     }
 

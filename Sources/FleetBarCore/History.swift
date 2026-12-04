@@ -113,6 +113,9 @@ public struct HistorySample: Sendable, Equatable {
     /// Seconds since the host's previous round, when it came in this run of
     /// FleetBar and at most `HistorySeries.longestSpacing` before.
     public var spacing: Double?
+    /// This Mac's way out in this round (`LocalLink.verdict`): true up,
+    /// false down, nil no data; nil for a server.
+    public var link: Bool?
 
     public init(date: Date, answered: Bool, roundTrip: Double) {
         self.date = date
@@ -173,6 +176,7 @@ public struct HistorySample: Sendable, Equatable {
         add(.diskWrite, diskWrite)
         if answered { add(.roundTrip, roundTrip) }
         add(.roundSpacing, spacing)
+        add(.link, link.map { $0 ? 1 : 0 })
         return values
     }
 
@@ -276,9 +280,10 @@ public struct HostHistory: Sendable {
     /// Keeps a round; returns the history buckets it closed, to be written.
     /// `continuous`: the round follows the host's previous one without a
     /// pause of the app in between (a pause makes the stretch before it a
-    /// gap, however short).
-    public mutating func record(_ report: RoundReport, continuous: Bool = true) -> [HistoryBucket] {
+    /// gap, however short). `link`: This Mac's way out in the round.
+    public mutating func record(_ report: RoundReport, continuous: Bool = true, link: Bool? = nil) -> [HistoryBucket] {
         var sample = HistorySample(report: report)
+        sample.link = link
         if continuous, let previous = samples.last?.date {
             let spacing = sample.date.timeIntervalSince(previous)
             if spacing > 0, spacing <= HistorySeries.longestSpacing {
