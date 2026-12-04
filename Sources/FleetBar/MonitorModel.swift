@@ -71,6 +71,16 @@ final class MonitorModel {
     @ObservationIgnored private var hostsListed = true
     /// `--bench` and the tests: no recorder is installed or asked.
     @ObservationIgnored private var headless = false
+    /// macOS's network path (the app only) and its latest changes.
+    @ObservationIgnored private var pathWatcher: PathWatcher?
+    @ObservationIgnored private(set) var pathLog = PathLog()
+    /// The path was not satisfied at some point since This Mac's last
+    /// round: that round had no way out, however briefly.
+    @ObservationIgnored private var pathDropped = false
+    /// The latest resume or path change: the servers' rounds from before
+    /// it tell nothing about This Mac's way out now.
+    @ObservationIgnored private var evidenceSince = Date.distantPast
+    @ObservationIgnored private var lastPathKick: ContinuousClock.Instant?
     @ObservationIgnored private var events: SystemEvents?
     @ObservationIgnored private var snapshotServer: SnapshotServer?
     /// `refresh` requests waiting for rounds to finish.
@@ -114,6 +124,9 @@ final class MonitorModel {
     /// system and hosts.json.
     func start() {
         events = SystemEvents(model: self)
+        pathWatcher = PathWatcher { [weak self] state, date in
+            Task { @MainActor in self?.pathChanged(state, at: date) }
+        }
         do {
             try FileManager.default.createDirectory(at: store.directory, withIntermediateDirectories: true)
         } catch {
@@ -165,6 +178,10 @@ final class MonitorModel {
                 worker.historyBreak = true
             }
         } else {
+            // What the path did meanwhile is part of the gap; whether This
+            // Mac gets out now, the servers' rounds from here on tell.
+            pathDropped = false
+            evidenceSince = Date()
             workers.forEach(kick)
         }
     }
@@ -380,7 +397,17 @@ final class MonitorModel {
         // A worker removed while its round ran is gone; drop the result.
         guard let worker = workers.first(where: { $0.id == workerID }) else { return }
         let failuresBefore = worker.consecutiveFailures
-        let closed = worker.record(report)
+        var link: Bool?
+        if worker.host.isLocal {
+            link = LocalLink.verdict(
+                path: pathLog.current,
+                droppedSinceLastRound: pathDropped,
+                servers: workers.filter { !$0.host.isLocal }.map(\.evidence),
+                since: evidenceSince
+            )
+            pathDropped = false
+        }
+        let closed = worker.record(report, link: link)
         historyStore?.append(closed, key: worker.historyKey)
         if let backfill = report.backfill, !backfill.isEmpty {
             let taken = worker.backfillHistory(backfill)
@@ -511,6 +538,9 @@ final class MonitorModel {
             worker.stop()
             details[worker.host.name] = nil
         }
+        for worker in created where worker.host.isLocal {
+            worker.pathLog = pathLog
+        }
         // A renamed host keeps its history; a new one reads its own back.
         for worker in created {
             if let previous = removed.first(where: { $0.historyKey == worker.historyKey }) {
@@ -529,6 +559,31 @@ final class MonitorModel {
             kick(worker)
         }
         publishCards()
+    }
+
+    // MARK: - This Mac's network path
+
+    /// macOS reported the network path (once at the start, then on each
+    /// change). A path back, or onto another interface, runs the servers'
+    /// rounds now (at most every 10 s), so whether This Mac gets out shows
+    /// in seconds rather than after a failing server's back-off.
+    func pathChanged(_ state: PathState, at date: Date) {
+        guard let change = pathLog.record(state, at: date) else { return }
+        logger.notice("Network path \(state.status.rawValue, privacy: .public) via \(state.interface?.rawValue ?? "none", privacy: .public)")
+        if !state.isSatisfied { pathDropped = true }
+        evidenceSince = date
+        for worker in workers where worker.host.isLocal {
+            worker.pathLog = pathLog
+            if worker.detailVisible { details[worker.host.name] = worker.detail }
+            if popoverOpen { publishCard(of: worker) }
+        }
+        guard state.isSatisfied, change.from != nil, pauseReasons.isEmpty else { return }
+        let now = ContinuousClock.now
+        guard lastPathKick.map({ (now - $0).seconds >= 10 }) ?? true else { return }
+        lastPathKick = now
+        for worker in workers where !worker.host.isLocal {
+            kick(worker)
+        }
     }
 
     // MARK: - History on disk

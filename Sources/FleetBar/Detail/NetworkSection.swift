@@ -39,6 +39,9 @@ struct NetworkSection: View {
             } else {
                 ConnectionHistory(samples: samples, span: span, isLocal: detail.host.isLocal)
             }
+            if detail.host.isLocal {
+                PathChangeList(log: detail.pathLog, now: span.upperBound)
+            }
             details
             interfaces
         }
@@ -192,25 +195,26 @@ struct ConnectionHistory: View {
 
     var body: some View {
         let points = HistorySample.downsample(samples, maxPoints: chartPointLimit)
-        let failures = samples.filter { !$0.answered }.count
+        // This Mac's rounds never fail: its cells are its way out.
+        let failures = isLocal ? samples.filter { $0.link == false }.count : samples.filter { !$0.answered }.count
         let trips = samples.filter(\.answered).map(\.roundTrip)
         let mean = trips.isEmpty ? 0 : trips.reduce(0, +) / Double(trips.count)
         let slowest = trips.max() ?? 0
         let scale = ChartScale.linear(maximum: slowest * 1_000, unit: "ms", floor: 10)
         let bucket = span.upperBound.timeIntervalSince(span.lowerBound) / Double(Self.gridColumns * 3)
+        let up = isLocal ? samples.last?.link : samples.last?.answered
         PaneSection(
             title: "接続の履歴",
-            note: isLocal
-                ? "このMacはローカルで読むので失敗しません。所要時間はラウンドの処理時間です"
-                : "ひとマスが約\(Int(bucket.rounded()))秒。緑は応答、赤は応答なしのラウンドを含みます"
+            note: "ひとマスが約\(Int(bucket.rounded()))秒。" + (isLocal ? Self.localNote : "緑は応答、赤は応答なしのラウンドを含みます")
         ) {
-            ConnectivityGridView(cells: ConnectivityGrid.buckets(samples, span: span, count: Self.gridColumns * 3))
+            ConnectivityGridView(cells: ConnectivityGrid.buckets(samples, span: span, count: Self.gridColumns * 3, local: isLocal))
                 .frame(height: 22)
+                .help(isLocal ? Self.localHelp : "")
             HStack(alignment: .top, spacing: 28) {
                 VStack(spacing: 0) {
-                    StatsChipRow(label: "状態", chip: samples.last?.answered == false ? "DOWN" : "UP", ok: samples.last?.answered != false)
+                    StatsChipRow(label: "状態", chip: up.map { $0 ? "UP" : "DOWN" } ?? "—", ok: up != false)
                     StatsRow(label: "この期間のラウンド", value: "\(samples.count) 回")
-                    StatsRow(label: "応答なし", value: "\(failures) 回")
+                    StatsRow(label: isLocal ? "外につながらなかった" : "応答なし", value: "\(failures) 回")
                 }
                 .frame(maxWidth: 300)
                 VStack(spacing: 0) {
@@ -235,6 +239,12 @@ struct ConnectionHistory: View {
     static func milliseconds(_ seconds: Double) -> String {
         String(format: "%.0f ms", seconds * 1_000)
     }
+
+    /// What This Mac's cells mean, in one line.
+    static let localNote = "緑は macOS の経路があり、どれかのサーバーが応答した時、赤は経路がないか、どのサーバーも応答しなかった時、灰色はデータのない時間です。所要時間はラウンドの処理時間です"
+
+    /// The same in full, with its weakness.
+    static let localHelp = "このMacが外につながっていたか。macOS が報告するネットワークの経路（NWPathMonitor）と、FleetBar がサーバーに送っているラウンドが応答したかで決めます（新しい通信はしません）。サーバーが全部同時に止まると、このMacも赤になります。灰色はスリープ中、FleetBar が動いていなかった時、まだ分からない時（スリープ明けなど）です"
 }
 
 /// The connection history over a long range, from FleetBar's own buckets
@@ -251,23 +261,24 @@ struct LongConnectionHistory: View {
 
     var body: some View {
         let rounds = buckets.reduce(0) { $0 + $1.rounds }
-        let failures = buckets.reduce(0) { $0 + $1.rounds - $1.answered }
+        let failures = isLocal ? Self.downRounds(buckets) : Int(buckets.reduce(UInt32(0)) { $0 + $1.rounds - $1.answered })
         let mean = LatencySummary.of(buckets: buckets)?.latency ?? 0
         let slowest = buckets.compactMap { $0[.roundTrip].map { Double($0.max) } }.max() ?? 0
         let scale = ChartScale.linear(maximum: slowest * 1_000, unit: "ms", floor: 10)
         let cell = span.upperBound.timeIntervalSince(span.lowerBound) / Double(ConnectionHistory.gridColumns * 3)
         PaneSection(
             title: "接続の履歴",
-            note: isLocal
-                ? "このMacはローカルで読むので失敗しません。所要時間はラウンドの処理時間です。" + legend
-                : "ひとマスが約\(Int((cell / 60).rounded()))分。緑は応答、赤は応答なしのラウンドを含み、灰色はデータのない時間です"
+            note: "ひとマスが約\(Int((cell / 60).rounded()))分。" + (isLocal
+                ? ConnectionHistory.localNote + "。" + legend
+                : "緑は応答、赤は応答なしのラウンドを含み、灰色はデータのない時間です")
         ) {
-            ConnectivityGridView(cells: ConnectivityGrid.cells(buckets, span: span, count: ConnectionHistory.gridColumns * 3))
+            ConnectivityGridView(cells: ConnectivityGrid.cells(buckets, span: span, count: ConnectionHistory.gridColumns * 3, local: isLocal))
                 .frame(height: 22)
+                .help(isLocal ? ConnectionHistory.localHelp : "")
             HStack(alignment: .top, spacing: 28) {
                 VStack(spacing: 0) {
                     StatsRow(label: "この期間のラウンド", value: "\(rounds) 回")
-                    StatsRow(label: "応答なし", value: "\(failures) 回")
+                    StatsRow(label: isLocal ? "外につながらなかった" : "応答なし", value: "\(failures) 回")
                 }
                 .frame(maxWidth: 300)
                 VStack(spacing: 0) {
@@ -287,5 +298,70 @@ struct LongConnectionHistory: View {
                 height: 130
             )
         }
+    }
+
+    /// This Mac's rounds without a way out: the 0s of its link.
+    static func downRounds(_ buckets: [HistoryBucket]) -> Int {
+        var total = 0.0
+        for bucket in buckets {
+            guard let link = bucket[.link] else { continue }
+            total += Double(link.count) * (1 - Double(link.mean))
+        }
+        return Int(total.rounded())
+    }
+}
+
+/// This Mac's network path as it changed: when macOS reported another
+/// path (NWPathMonitor), from what to what, newest first. Only the status
+/// and the kind of interface: no network name or address.
+struct PathChangeList: View {
+    let log: PathLog?
+    let now: Date
+
+    var body: some View {
+        let changes = (log?.changes ?? []).reversed()
+        PaneSection(title: "経路の変化", note: "macOS が報告するネットワークの経路が変わった時刻。FleetBar の起動後の新しい順に最大\(PathLog.limit)件、1日分") {
+            if let current = log?.current {
+                StatsRow(label: "いま", value: PathText.state(current), help: log?.changedAt.map { "\(PathText.time($0, now: now)) から" })
+                ForEach(Array(changes.enumerated()), id: \.offset) { _, change in
+                    StatsRow(
+                        label: PathText.time(change.date, now: now),
+                        value: change.from.map { "\(PathText.state($0)) → \(PathText.state(change.to))" } ?? "監視を開始: \(PathText.state(change.to))"
+                    )
+                }
+            } else {
+                Text("macOS からまだ経路が届いていません。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+/// A network path in words.
+enum PathText {
+    static func state(_ state: PathState) -> String {
+        let status = switch state.status {
+        case .satisfied: "接続"
+        case .unsatisfied: "切断"
+        case .requiresConnection: "接続待ち"
+        }
+        return state.interface.map { "\(status)（\(name($0))）" } ?? status
+    }
+
+    static func name(_ interface: PathState.Interface) -> String {
+        switch interface {
+        case .wifi: "Wi-Fi"
+        case .wiredEthernet: "有線"
+        case .cellular: "モバイル回線"
+        case .other: "その他"
+        }
+    }
+
+    /// "10:57:31", with the date on another day than `now`.
+    static func time(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
+        let parts = calendar.dateComponents([.month, .day, .hour, .minute, .second], from: date)
+        let time = String(format: "%02d:%02d:%02d", parts.hour ?? 0, parts.minute ?? 0, parts.second ?? 0)
+        return calendar.isDate(date, inSameDayAs: now) ? time : "\(parts.month ?? 0)/\(parts.day ?? 0) \(time)"
     }
 }

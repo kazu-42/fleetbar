@@ -165,13 +165,17 @@ struct BatteryPortal: View {
 struct NetworkPortal: View {
     let reading: HostReading
     let history: [NetworkPoint]
-    /// Whether each of the last rounds answered, oldest first.
-    let answered: [Bool]
+    /// The connection of the last rounds, oldest first.
+    let connectivity: [ConnectivityCell]
     let isLocal: Bool
     var open: (() -> Void)?
 
     /// Rounds in the grid: 30 columns of 3, as Stats draws it.
     static let gridCells = HostWorker.connectivityLength
+
+    /// What This Mac's cells say: its way out, from macOS's network path and
+    /// the servers' rounds.
+    static let localHelp = "直近\(gridCells)回のラウンドで、このMacが外につながっていたか。緑は macOS の経路があり、どれかのサーバーが応答した時、赤は経路がないか、どのサーバーも応答しなかった時、灰色はまだ分からない時（スリープ明けなど）。サーバーが全部同時に止まると、このMacも赤になります"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -190,11 +194,9 @@ struct NetworkPortal: View {
             }
             // Always there, so the grid below starts at the same height.
             StatsRow(label: "ローカル IP", value: reading.primaryInterface?.localAddress ?? "—", help: reading.primaryInterface.map { "\($0.name) のアドレス" }, compact: true)
-            if !isLocal {
-                ConnectivityGridView(cells: ConnectivityGrid.cells(answered, count: Self.gridCells))
-                    .frame(height: 13)
-                    .help("直近\(Self.gridCells)回のラウンド。緑は応答、赤は応答なし")
-            }
+            ConnectivityGridView(cells: connectivity)
+                .frame(height: 13)
+                .help(isLocal ? Self.localHelp : "直近\(Self.gridCells)回のラウンド。緑は応答、赤は応答なし")
         }
     }
 }

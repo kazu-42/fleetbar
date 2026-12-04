@@ -360,7 +360,9 @@ struct SampleHost {
             cpuHistory: recent.compactMap(\.cpu),
             networkHistory: recent.map { NetworkPoint(receive: $0.receive ?? 0, transmit: $0.transmit ?? 0) },
             diskHistory: recent.map { DiskPoint(read: $0.diskRead, write: $0.diskWrite) },
-            answered: history.samples.suffix(HostWorker.connectivityLength).map(\.answered),
+            connectivity: host.isLocal
+                ? ConnectivityGrid.cells(links: history.samples.suffix(HostWorker.connectivityLength).map(\.link), count: HostWorker.connectivityLength)
+                : ConnectivityGrid.cells(history.samples.suffix(HostWorker.connectivityLength).map(\.answered), count: HostWorker.connectivityLength),
             consecutiveFailures: 0,
             lastAttempt: now,
             agentStatus: host.isLocal ? nil : (agent ?? .off)

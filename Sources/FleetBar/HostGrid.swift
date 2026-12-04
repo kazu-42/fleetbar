@@ -230,7 +230,7 @@ struct SectionCell: View {
                 DiskPortal(disk: disk, io: reading.diskIO, history: card.diskHistory) { open(.disk) }
             }
         case .network:
-            NetworkPortal(reading: reading, history: card.networkHistory, answered: card.answered, isLocal: card.host.isLocal) { open(.network) }
+            NetworkPortal(reading: reading, history: card.networkHistory, connectivity: card.connectivity, isLocal: card.host.isLocal) { open(.network) }
         case .battery:
             if let battery = reading.battery {
                 BatteryPortal(battery: battery) { open(.battery) }

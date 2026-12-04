@@ -13,8 +13,9 @@ struct HostCard: Identifiable, Equatable {
     /// Read and write of the last rounds, oldest first; nil where a round
     /// did not read the disks.
     var diskHistory: [DiskPoint] = []
-    /// Whether each of the last rounds answered, oldest first.
-    var answered: [Bool]
+    /// The connection of the last rounds, oldest first: whether a server
+    /// answered, or This Mac's way out (`LocalLink`).
+    var connectivity: [ConnectivityCell]
     var consecutiveFailures: Int
     /// When the last round ended, whatever came of it.
     var lastAttempt: Date?
@@ -50,6 +51,8 @@ struct HostDetail {
     var lastRoundTrip: Double?
     /// A server's agent; nil for This Mac.
     var agentStatus: AgentStatus?
+    /// This Mac's network path and its latest changes; nil for a server.
+    var pathLog: PathLog?
 }
 
 /// One host's sampling loop and its pacing state. The loop itself runs off
@@ -90,6 +93,11 @@ final class HostWorker {
     private(set) var companions: AgentCompanions?
     /// The server's recorder, once its sampler checked it.
     private(set) var recorder: RecorderState?
+    /// This Mac's network path and its latest changes, kept by the model;
+    /// nil for a server.
+    var pathLog: PathLog?
+    /// This Mac's way out in its latest round.
+    private(set) var lastLink: Bool?
     /// The app paused (asleep, displays asleep, the session away) since the
     /// last round: the next one is not taken for the previous one's
     /// successor in the history (no spacing), so the pause is a gap.
@@ -173,7 +181,7 @@ final class HostWorker {
 
     /// Keeps the round; returns the history buckets it closed, to write.
     @discardableResult
-    func record(_ report: RoundReport) -> [HistoryBucket] {
+    func record(_ report: RoundReport, link: Bool? = nil) -> [HistoryBucket] {
         inFlight = false
         lastFinished = .now
         lastAttempt = Date()
@@ -184,8 +192,9 @@ final class HostWorker {
         previousOutcome = lastOutcome
         lastOutcome = report.result.outcome
         counts.rounds += 1
-        let closed = history.record(report, continuous: !historyBreak)
+        let closed = history.record(report, continuous: !historyBreak, link: link)
         historyBreak = false
+        if host.isLocal { lastLink = link }
         switch report.result {
         case let .reading(reading):
             counts.readings += 1
@@ -236,13 +245,21 @@ final class HostWorker {
             cpuHistory: recent.compactMap(\.cpu),
             networkHistory: recent.map { NetworkPoint(receive: $0.receive ?? 0, transmit: $0.transmit ?? 0) },
             diskHistory: recent.map { DiskPoint(read: $0.diskRead, write: $0.diskWrite) },
-            answered: history.samples.suffix(Self.connectivityLength).map(\.answered),
+            connectivity: connectivity,
             consecutiveFailures: consecutiveFailures,
             lastAttempt: lastAttempt,
             agentStatus: agentStatus,
             companions: companions,
             recorder: recorder
         )
+    }
+
+    /// The card's cells: a server's answers, This Mac's way out.
+    private var connectivity: [ConnectivityCell] {
+        let recent = history.samples.suffix(Self.connectivityLength)
+        return host.isLocal
+            ? ConnectivityGrid.cells(links: recent.map(\.link), count: Self.connectivityLength)
+            : ConnectivityGrid.cells(recent.map(\.answered), count: Self.connectivityLength)
     }
 
     var detail: HostDetail {
@@ -253,8 +270,15 @@ final class HostWorker {
             consecutiveFailures: consecutiveFailures,
             lastAttempt: lastAttempt,
             lastRoundTrip: lastRoundTrip,
-            agentStatus: agentStatus
+            agentStatus: agentStatus,
+            pathLog: pathLog
         )
+    }
+
+    /// A server's latest round, for This Mac's way out (`LocalLink`).
+    var evidence: LocalLink.Evidence? {
+        guard let lastOutcome, let lastAttempt else { return nil }
+        return LocalLink.Evidence(answered: lastOutcome != .empty, finished: lastAttempt)
     }
 
     var iconInput: MenuBarIcon.HostInput {
