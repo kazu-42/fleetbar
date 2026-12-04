@@ -3,7 +3,7 @@ name: fleetbar
 description: Decide which machine should run a job, the owner's Mac or one of the Linux servers and Macs it reaches over SSH, from the FleetBar menu bar app's live readings (free cores, load, available memory, disk, freshness, reachability). Works on the Mac and on each of those servers. Use before starting a build, test suite, container, training run or any other heavy command when more than one machine could take it; when asked which host is free, idle or least loaded; or before handing a task to a VM. Read-only and fast; `fleetbar pick --cores N --memory XG --json` names the best fitting host in data.best, `fleetbar status` gives every reading and `fleetbar doctor` checks the setup.
 compatibility: macOS with the FleetBar app; remote hosts over SSH
 metadata:
-  version: "3"
+  version: "4"
 ---
 
 # fleetbar: where to run work

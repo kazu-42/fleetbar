@@ -809,6 +809,14 @@ final class MonitorModel {
                     processes: processes
                 )
                 host.agent = worker.agentStatus?.snapshot
+                if worker.host.isLocal {
+                    host.connectivity = FleetSnapshot.Connectivity(
+                        path: pathLog.current?.status.rawValue,
+                        interface: pathLog.current?.interface?.rawValue,
+                        changedAt: pathLog.changedAt,
+                        lastRound: worker.lastLink.map { $0 ? "up" : "down" } ?? "unknown"
+                    )
+                }
                 if let recorder = worker.recorder {
                     host.agent?.recorder = recorder.snapshot(now: now)
                 }

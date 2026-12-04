@@ -109,6 +109,34 @@ public struct FleetSnapshot: Codable, Sendable, Equatable {
         }
     }
 
+    /// This Mac's connection. FleetBar reads This Mac in its own process,
+    /// so its rounds never fail; this says whether the Mac itself got out:
+    /// the network path macOS reports (NWPathMonitor) and whether a server
+    /// answered FleetBar's rounds. No network name or address.
+    public struct Connectivity: Codable, Sendable, Equatable {
+        /// `satisfied`, `unsatisfied` or `requiresConnection`; absent before
+        /// macOS reported a path.
+        public var path: String?
+        /// The kind of interface the path goes through: `wifi`,
+        /// `wiredEthernet`, `cellular` or `other`; absent without one.
+        public var interface: String?
+        /// When the path last changed, or FleetBar first learned it.
+        public var changedAt: Date?
+        /// This Mac's latest round: `up` (the path was there and a server
+        /// answered, or there is no server to ask), `down` (no path, or no
+        /// server answered: also when every server is down at once) or
+        /// `unknown` (no path reported yet, or no server round since a
+        /// resume or a path change).
+        public var lastRound: String
+
+        public init(path: String?, interface: String?, changedAt: Date?, lastRound: String) {
+            self.path = path
+            self.interface = interface
+            self.changedAt = changedAt
+            self.lastRound = lastRound
+        }
+    }
+
     public enum Kind: String, Codable, Sendable {
         /// The Mac FleetBar runs on, where the CLI asks it.
         case local
@@ -167,6 +195,10 @@ public struct FleetSnapshot: Codable, Sendable, Equatable {
         public var headroom: Headroom?
         /// A server's agent; absent for this Mac and in a one-off sampling.
         public var agent: Agent?
+        /// This Mac's own connection (the local host, from the running app
+        /// only): the network path macOS reports and whether its latest
+        /// round got out.
+        public var connectivity: Connectivity?
     }
 
     public struct CPU: Codable, Sendable, Equatable {

@@ -51,6 +51,12 @@ import Testing
   "hosts" : [
     {
       "ageSeconds" : 5,
+      "connectivity" : {
+        "changedAt" : "2026-11-30T08:12:30Z",
+        "interface" : "wifi",
+        "lastRound" : "up",
+        "path" : "satisfied"
+      },
       "consecutiveFailures" : 0,
       "cores" : {
         "kinds" : [

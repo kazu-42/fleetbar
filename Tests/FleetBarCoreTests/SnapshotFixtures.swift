@@ -109,13 +109,20 @@ enum SnapshotFixtures {
         )
     }
 
+    /// This Mac, on Wi-Fi since early morning, its latest round out.
+    static func macHost(processes: Bool, maxAge: Double) -> FleetSnapshot.Host {
+        var host = FleetSnapshot.Host(entry: mac, reading: macReading(), consecutiveFailures: 0, source: .native, now: now, maxAge: maxAge, processes: processes)
+        host.connectivity = FleetSnapshot.Connectivity(path: "satisfied", interface: "wifi", changedAt: date("2026-11-30T08:12:30Z"), lastRound: "up")
+        return host
+    }
+
     static func snapshot(processes: Bool = false, maxAge: Double = FleetSnapshot.defaultMaxAge) -> FleetSnapshot {
         FleetSnapshot(
             generatedAt: now,
             appRunning: true,
             maxAgeSeconds: maxAge,
             hosts: [
-                FleetSnapshot.Host(entry: mac, reading: macReading(), consecutiveFailures: 0, source: .native, now: now, maxAge: maxAge, processes: processes),
+                macHost(processes: processes, maxAge: maxAge),
                 FleetSnapshot.Host(entry: linux, reading: linuxReading(), consecutiveFailures: 0, source: .agent, now: now, maxAge: maxAge, processes: processes),
                 FleetSnapshot.Host(entry: studio, reading: studioReading(), consecutiveFailures: 0, source: .machinestatus, now: now, maxAge: maxAge, processes: processes),
                 // Answered once, three hours ago, and not since.

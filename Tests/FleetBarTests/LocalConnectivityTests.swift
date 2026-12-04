@@ -45,7 +45,8 @@ import Testing
         #expect(local().dropFirst(seen).contains { $0.link == false })
 
         // The path goes: down, whatever the servers say.
-        model.pathChanged(PathState(status: .unsatisfied, interface: nil), at: Date())
+        let dropped = Date()
+        model.pathChanged(PathState(status: .unsatisfied, interface: nil), at: dropped)
         let before = local().count
         try await wait(10) { local().count > before }
         #expect(local().dropFirst(before).first?.link == false)
@@ -55,6 +56,12 @@ import Testing
         let card = try #require(model.cards.first { $0.host.isLocal })
         #expect(card.connectivity.contains(.failed))
         #expect(!card.connectivity.contains(.answered))
+
+        // fleetbar status: This Mac's connection, without any name.
+        let snapshot = model.snapshot(hosts: nil, processes: false, maxAge: 120)
+        let mac = try #require(snapshot.hosts.first { $0.kind == .local })
+        #expect(mac.connectivity == FleetSnapshot.Connectivity(path: "unsatisfied", interface: nil, changedAt: dropped, lastRound: "down"))
+        #expect(snapshot.hosts.first { $0.kind != .local }?.connectivity == nil)
     }
 
     @Test func aPathReadsAsItsStatusAndInterfaceWithoutAnyName() {

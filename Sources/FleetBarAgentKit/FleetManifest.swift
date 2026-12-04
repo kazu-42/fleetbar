@@ -376,6 +376,12 @@ enum FleetSchemas {
         "processScope": values(["all", "user"]),
         "headroom": headroom,
         "agent": agent,
+        "connectivity": object([
+            "path": values(["satisfied", "unsatisfied", "requiresConnection"]),
+            "interface": values(["wifi", "wiredEthernet", "cellular", "other"]),
+            "changedAt": date,
+            "lastRound": values(["up", "down", "unknown"]),
+        ], required: ["lastRound"], description: "This Mac's own connection (the local host, from the running app): the network path macOS reports and whether its latest round got out. up: the path was there and a server answered (or there is no server); down: no path, or no server answered, also when every server is down at once; unknown: no path yet, or no server round since a resume or a path change."),
     ], required: ["name", "reachable", "consecutiveFailures", "source", "stale"])
 
     static let snapshot = object([

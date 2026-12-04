@@ -281,6 +281,7 @@ Per host:
 | `consecutiveFailures` | int | rounds in a row without an answer |
 | `source` | `native`, `agent`, `machinestatus`, `oneshot`, `self`, `fleet` | this Mac's kernel, FleetBar's agent on the server, MachineStatus's commands over ssh, or the CLI's own sampling; on a server, `self` (that host, read by fleetbar just now) and `fleet` (another, as the Mac last sent it) |
 | `agent` | `{state, version?, cli?, skill?, problem?, recorder?}`? | a server's agent as the app last saw it: `checking`, `inUse` (with its version), `installing`, `failed`, `unsupported` or `off`; `cli` and `skill`, the versions of fleetbar and its skill FleetBar keeps on the server, `problem` why it could not; `recorder`, the recorder FleetBar runs there while the Mac is away (`{state, version?, newestAgeSeconds?, checkedAgeSeconds?, problem?}`, `state` one of `running`, `stopped`, `off`, `unsupported`, `failed`): `newestAgeSeconds` is the time from its newest ten-minute bucket's end to now and `checkedAgeSeconds` the time since FleetBar last heard from it; FleetBar asks on connect, once the ten minutes after are over, then hourly, so the first grows between checks and is read with the second |
+| `connectivity` | `{path?, interface?, changedAt?, lastRound}`? | This Mac only (the running app): its own way out. FleetBar reads This Mac in its own process, so `reachable` is always true for it; this says whether the Mac itself got out: `path` is the network path macOS reports (`satisfied`, `unsatisfied`, `requiresConnection`), `interface` its kind (`wifi`, `wiredEthernet`, `cellular`, `other`), `changedAt` when it last changed, and `lastRound` This Mac's latest round: `up` (the path was there and a server answered FleetBar's rounds, or there is no server), `down` (no path, or no server answered: also when every server is down at once) or `unknown` (no path yet, or no server round since a resume or a path change). No network name or address |
 | `sampledAt` | ISO 8601? | when the reading below was taken |
 | `ageSeconds` | number? | `generatedAt` less `sampledAt` |
 | `stale` | bool | no reading, or one older than `maxAgeSeconds` |
@@ -305,6 +306,7 @@ hosts shown):
   "hosts" : [
     {
       "ageSeconds" : 5,
+      "connectivity" : { "changedAt" : "2026-11-30T08:12:30Z", "interface" : "wifi", "lastRound" : "up", "path" : "satisfied" },
       "consecutiveFailures" : 0,
       "cores" : {
         "kinds" : [
