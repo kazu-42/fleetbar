@@ -240,8 +240,11 @@ struct ConnectionHistory: View {
         String(format: "%.0f ms", seconds * 1_000)
     }
 
+    /// What This Mac's green and red cells mean.
+    static let localCells = "緑は macOS の経路があり、どれかのサーバーが応答した時、赤は経路がないか、どのサーバーも応答しなかった時"
+
     /// What This Mac's cells mean, in one line.
-    static let localNote = "緑は macOS の経路があり、どれかのサーバーが応答した時、赤は経路がないか、どのサーバーも応答しなかった時、灰色はデータのない時間です。所要時間はラウンドの処理時間です"
+    static let localNote = localCells + "、灰色はデータのない時間です。所要時間はラウンドの処理時間です"
 
     /// The same in full, with its weakness.
     static let localHelp = "このMacが外につながっていたか。macOS が報告するネットワークの経路（NWPathMonitor）と、FleetBar がサーバーに送っているラウンドが応答したかで決めます（新しい通信はしません）。サーバーが全部同時に止まると、このMacも赤になります。灰色はスリープ中、FleetBar が動いていなかった時、まだ分からない時（スリープ明けなど）です"
@@ -269,7 +272,7 @@ struct LongConnectionHistory: View {
         PaneSection(
             title: "接続の履歴",
             note: "ひとマスが約\(Int((cell / 60).rounded()))分。" + (isLocal
-                ? ConnectionHistory.localNote + "。" + legend
+                ? ConnectionHistory.localCells + "です。所要時間はラウンドの処理時間です。" + legend
                 : "緑は応答、赤は応答なしのラウンドを含み、灰色はデータのない時間です")
         ) {
             ConnectivityGridView(cells: ConnectivityGrid.cells(buckets, span: span, count: ConnectionHistory.gridColumns * 3, local: isLocal))
