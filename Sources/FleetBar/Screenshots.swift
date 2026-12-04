@@ -47,9 +47,13 @@ enum Screenshots {
             )
             written.append(write(view, width: 960, to: directory.appending(path: "detail-\(module.rawValue).png")))
         }
-        // The long ranges, drawn from the buckets.
-        let long: [(StatsModule, SampleHost, HistoryRange)] = [(.cpu, mac, .day), (.cpu, mac, .week), (.network, server, .day)]
-        for (module, host, range) in long {
+        // The long ranges, drawn from the buckets, and This Mac's network
+        // pane: its own way out and the path's changes.
+        let more: [(StatsModule, SampleHost, HistoryRange, String)] = [
+            (.cpu, mac, .day, "detail-cpu-day"), (.cpu, mac, .week, "detail-cpu-week"), (.network, server, .day, "detail-network-day"),
+            (.network, mac, .fifteenMinutes, "detail-network-this-mac"), (.network, mac, .day, "detail-network-this-mac-day"),
+        ]
+        for (module, host, range, name) in more {
             let view = HostDetailView(
                 detail: host.detail,
                 module: .constant(module),
@@ -57,8 +61,7 @@ enum Screenshots {
                 now: now,
                 scrollable: false
             )
-            let name = "detail-\(module.rawValue)-\(range == .day ? "day" : "week").png"
-            written.append(write(view, width: 960, to: directory.appending(path: name)))
+            written.append(write(view, width: 960, to: directory.appending(path: "\(name).png")))
         }
         for path in written.compactMap(\.self) {
             print(path)
@@ -155,6 +158,11 @@ struct SampleHost {
             disks: [DiskUsage(mountPoint: "/System/Volumes/Data", sizeBytes: 994 * 1e9, usedBytes: 612 * 1e9, freeBytes: 352 * 1e9)],
             interfaces: [("en0", true), ("utun4", false), ("lo0", false)],
             failures: [],
+            // Wi-Fi gone for a few seconds ten minutes ago (the servers
+            // missed those rounds too), then a round waiting for a server.
+            offline: [200, 201],
+            undecided: [199],
+            pathLog: samplePathLog(now: now),
             levels: [CoreLevel(name: "Performance", logicalCores: 8), CoreLevel(name: "Efficiency", logicalCores: 4)],
             battery: BatteryReading(level: 0.82, onAC: false, isCharging: false, isCharged: false, minutesRemaining: 312, health: 91, cycles: 214),
             // Addresses from the documentation ranges (RFC 5737).
@@ -193,7 +201,8 @@ struct SampleHost {
                 DiskUsage(mountPoint: "/data", sizeBytes: 2_000 * 1e9, usedBytes: 1_430 * 1e9, freeBytes: 570 * 1e9),
             ],
             interfaces: [("ens4", true), ("docker0", false), ("tailscale0", false)],
-            // Two dropped rounds 10 minutes ago and a slow spell.
+            // Two dropped rounds 10 minutes ago (This Mac had no way out)
+            // and one of its own, and a slow spell.
             failures: [200, 201, 40],
             primary: PrimaryInterface(name: "ens4", isUp: true, localAddress: "198.51.100.7"),
             temperatures: [
@@ -235,11 +244,27 @@ struct SampleHost {
             )],
             disks: [DiskUsage(mountPoint: "/System/Volumes/Data", sizeBytes: 494 * 1e9, usedBytes: 301 * 1e9, freeBytes: 193 * 1e9)],
             interfaces: [("en0", true), ("en1", true), ("utun2", false)],
-            failures: [],
+            // The rounds This Mac had no way out.
+            failures: [200, 201],
             perCore: false,
             levels: [CoreLevel(name: "Performance", logicalCores: 4), CoreLevel(name: "Efficiency", logicalCores: 6)],
             primary: PrimaryInterface(name: "en0", isUp: true, localAddress: "192.0.2.24")
         )
+    }
+
+    /// This Mac's path since FleetBar started: on a dock for a while, then
+    /// a few seconds without Wi-Fi ten minutes ago.
+    static func samplePathLog(now: Date) -> PathLog {
+        let wifi = PathState(status: .satisfied, interface: .wifi)
+        let changes: [(TimeInterval, PathState)] = [
+            (18_700, wifi), (7_800, PathState(status: .satisfied, interface: .wiredEthernet)), (5_100, wifi),
+            (605, PathState(status: .unsatisfied, interface: nil)), (598, wifi),
+        ]
+        var log = PathLog()
+        for (ago, state) in changes {
+            log.record(state, at: now.addingTimeInterval(-ago))
+        }
+        return log
     }
 
     private static func build(
@@ -259,6 +284,9 @@ struct SampleHost {
         disks: [DiskUsage],
         interfaces: [(String, Bool)],
         failures: Set<Int>,
+        offline: Set<Int> = [],
+        undecided: Set<Int> = [],
+        pathLog: PathLog? = nil,
         perCore: Bool = true,
         levels: [CoreLevel] = [],
         battery: BatteryReading? = nil,
@@ -334,7 +362,9 @@ struct SampleHost {
             reading!.primaryInterface = primary
             reading!.temperatures = temperatures
             reading!.processIO = processIO
-            history.record(RoundReport(result: .reading(reading!), started: date.addingTimeInterval(-trip), duration: trip))
+            // This Mac's way out in the round: none, not known yet, or up.
+            let link: Bool? = host.isLocal ? (offline.contains(fromEnd) ? false : undecided.contains(fromEnd) ? nil : true) : nil
+            history.record(RoundReport(result: .reading(reading!), started: date.addingTimeInterval(-trip), duration: trip), link: link)
         }
         history.load(longHistory(
             before: now.addingTimeInterval(Double(1 - rounds) * 3),
@@ -374,7 +404,8 @@ struct SampleHost {
             consecutiveFailures: 0,
             lastAttempt: now,
             lastRoundTrip: history.samples.last?.roundTrip,
-            agentStatus: host.isLocal ? nil : (agent ?? .off)
+            agentStatus: host.isLocal ? nil : (agent ?? .off),
+            pathLog: pathLog
         )
         return SampleHost(card: card, detail: detail)
     }
@@ -382,9 +413,9 @@ struct SampleHost {
     /// A week of ten-minute buckets and a day of minutes before the hour of
     /// rounds, for the long ranges, with the stretches a real history has:
     /// the Mac asleep every night, a day it was off, FleetBar quit for a
-    /// while and, for a server, half an hour without an answer. The GPU
-    /// and the disks are read only while a window is open, so they have
-    /// values for half an hour in every six.
+    /// while and half an hour no server answered (so This Mac's way out
+    /// reads down then too). The GPU and the disks are read only while a
+    /// window is open, so they have values for half an hour in every six.
     private static func longHistory(
         before first: Date,
         now: Date,
@@ -413,7 +444,9 @@ struct SampleHost {
                     }
                     continue
                 }
-                let unanswered = !local && ago > 8.5 * 3_600 && ago < 9 * 3_600
+                // Half an hour no server answered: This Mac had no way out.
+                let offline = ago > 8.5 * 3_600 && ago < 9 * 3_600
+                let unanswered = !local && offline
                 let windowOpen = ago.truncatingRemainder(dividingBy: 6 * 3_600) < 1_800
                 var bucket = HistoryBucket(start: start, tier: tier)
                 for round in 0 ..< rounds {
@@ -437,6 +470,9 @@ struct SampleHost {
                     ]
                     if linux {
                         values.append((.cpuIOWait, cpu * 0.09))
+                    }
+                    if local {
+                        values.append((.link, offline ? 0 : 1))
                     }
                     if windowOpen {
                         values.append((.diskRead, max(0, 1_300_000 + 1_000_000 * sin(t / 700) + wobble.next() * 600_000 + burst * 300_000)))
