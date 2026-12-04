@@ -19,9 +19,13 @@ public enum CLICommand: Sendable, Equatable {
     /// into PNG files in a directory.
     case renderScreenshots(String)
     /// Start the app, open its own popover and a detail window, and check
-    /// and capture the real windows into a directory.
-    case checkWindows(String, popoverOnly: Bool)
+    /// and capture the real windows into a directory: every pane, or only
+    /// `pane` (a module's name) over every range.
+    case checkWindows(String, popoverOnly: Bool, pane: String? = nil)
     case help
+
+    /// The detail panes `--check-windows --pane` takes.
+    public static let checkPanes = ["cpu", "gpu", "memory", "disk", "network", "sensors", "battery"]
 
     /// The longest `--bench` run: a day.
     public static let benchLimit = 86_400
@@ -59,13 +63,14 @@ public enum CLICommand: Sendable, Equatable {
                                         the servers with MachineStatus's commands only
       FleetBar --render-screenshots DIR draw the cards and the detail window with sample
                                         hosts into PNG files in DIR
-      FleetBar --check-windows DIR [--popover-only]
+      FleetBar --check-windows DIR [--popover-only | --pane MODULE]
                                         start the app, open its popover (and a detail window
-                                        per kind of host at every pane), log their sizes and
-                                        where the sections line up, save PNGs of them (real
-                                        hosts) in DIR; exit 1 if one is collapsed, misaligned
-                                        or shows no data, 2 if one does not open, 4 if one
-                                        hangs the app (sampled into DIR)
+                                        per kind of host at every pane, or at MODULE's pane
+                                        over every range), log their sizes and where the
+                                        sections line up, save PNGs of them (real hosts) in
+                                        DIR; exit 1 if one is collapsed, misaligned or shows
+                                        no data, 2 if one does not open, 4 if one hangs the
+                                        app (sampled into DIR)
     Hosts are kept in ~/Library/Application Support/FleetBar/hosts.json.
     """
 
@@ -138,11 +143,18 @@ public enum CLICommand: Sendable, Equatable {
         case "--check-windows":
             guard let directory = value(), !directory.isEmpty, !directory.hasPrefix("--") else { return .invalid("--check-windows needs DIR") }
             var popoverOnly = false
+            var pane: String?
             if rest.first == "--popover-only" {
                 rest.removeFirst()
                 popoverOnly = true
+            } else if let next = rest.first, splitFlag(next).0 == "--pane" {
+                rest.removeFirst()
+                guard let module = splitFlag(next).1 ?? rest.popFirst(), checkPanes.contains(module) else {
+                    return .invalid("--pane needs one of \(checkPanes.joined(separator: ", "))")
+                }
+                pane = module
             }
-            command = .checkWindows(directory, popoverOnly: popoverOnly)
+            command = .checkWindows(directory, popoverOnly: popoverOnly, pane: pane)
         case "--help" where inlineValue == nil, "-h":
             command = .help
         default:

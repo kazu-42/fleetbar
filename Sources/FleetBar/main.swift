@@ -11,10 +11,11 @@ case let .invalid(message):
     // Short, for an agent reading it: the mistake and where the usage is.
     FileHandle.standardError.write(Data("fleetbar: \(message)\nfleetbar --help prints the usage.\n".utf8))
     exit(2)
-case let .command(.checkWindows(directory, popoverOnly)):
+case let .command(.checkWindows(directory, popoverOnly, pane)):
     // The real app, which then checks its own windows and exits.
     WindowCheck.directory = URL(fileURLWithPath: directory, isDirectory: true)
     WindowCheck.popoverOnly = popoverOnly
+    WindowCheck.pane = pane.flatMap(StatsModule.init(rawValue:))
     FleetBarApp.main()
 case let .command(.renderScreenshots(directory)):
     // AppKit draws only on the real main thread, which dispatchMain below

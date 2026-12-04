@@ -14,6 +14,12 @@ import Testing
 /// become an assert.
 @MainActor
 @Suite(.serialized) struct DetailTableTests {
+    /// `--check-windows --pane` takes every pane by its name (the parser
+    /// lives in FleetBarCore, without the app's modules).
+    @Test func theWindowCheckTakesEveryPaneByName() {
+        #expect(CLICommand.checkPanes == StatsModule.allCases.map(\.rawValue))
+    }
+
     @Test(arguments: [StatsModule.cpu, .memory, .network])
     func aPaneDrawsItsTablesWithoutAppKit(module: StatsModule) throws {
         let now = Date(timeIntervalSinceReferenceDate: 815_000_000)

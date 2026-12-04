@@ -27,6 +27,9 @@ enum WindowCheck {
     static var directory: URL?
     /// Set by main.swift: check the popover only, not the detail panes.
     static var popoverOnly = false
+    /// Set by main.swift: check only this pane, over every range (the
+    /// shorter ranges at the window's own, then 24 hours and 7 days).
+    static var pane: StatsModule?
     /// Where the popover's sections sit, recorded while a check runs; nil
     /// for a normal launch, so nothing measures them then.
     private(set) static var sectionTops: SectionTops?
@@ -135,8 +138,9 @@ enum WindowCheck {
             failed = check(window, name: "detail \(host)", height: window.contentLayoutRect.height, needs: DetailWindowContent.minimumSize) || failed
         }
 
-        // Every pane, in every window that has it, at the same time.
-        for module in StatsModule.allCases {
+        // Every pane (or the one asked for), in every window that has it,
+        // at the same time.
+        for module in StatsModule.allCases where pane.map({ $0 == module }) ?? true {
             // A window is hidden for a moment now and then (the appearance
             // switch of a capture, another app coming forward) and holds no
             // detail meanwhile; which panes it has is read once it is back.
@@ -165,26 +169,30 @@ enum WindowCheck {
             await capturePanes(showing.map { (host: $0.host, window: $0.window) }, name: module.rawValue, in: directory.appending(path: "detail"))
         }
 
-        // The long ranges, drawn from the history buckets: the CPU pane
-        // over 24 hours and 7 days. A host with less history shows its
-        // gaps as gaps.
-        for range in [HistoryRange.day, .week] {
+        // The long ranges, drawn from the history buckets: the CPU pane (or
+        // the one asked for) over 24 hours and 7 days, in every window that
+        // has it. A host with less history shows its gaps as gaps.
+        let longPane = pane ?? .cpu
+        let longWindows = windows.filter { entry in
+            model.details[entry.host].map { DetailModules.shown(for: $0).contains(longPane) } ?? true
+        }
+        for range in [HistoryRange.day, .week] where !longWindows.isEmpty {
             watchdog.arm("turning to \(range.label)", seconds: stepLimit)
             let rounds = roundCounts(model)
-            for entry in windows {
-                model.requestModule(.cpu, host: entry.host)
+            for entry in longWindows {
+                model.requestModule(longPane, host: entry.host)
                 model.requestRange(range, host: entry.host)
             }
-            await waitForRounds(model, after: rounds, hosts: windows.map(\.host))
+            await waitForRounds(model, after: rounds, hosts: longWindows.map(\.host))
             watchdog.arm("checking and capturing \(range.label)", seconds: stepLimit)
-            for entry in windows {
+            for entry in longWindows {
                 let turned = model.requestedRanges[entry.host] == nil
                 let buckets = model.details[entry.host]?.history.longRange(range, now: Date())
                 log("range \(entry.host) / \(range.label): \(buckets?.own.count ?? 0) buckets, \(buckets?.recorded.count ?? 0) from a recorder — \(turned ? "PASS" : "FAIL: did not turn to it")")
                 failed = !turned || failed
-                failed = checkPane(entry.window, host: entry.host, module: .cpu, model: model, roundsBefore: rounds[entry.host] ?? 0) || failed
+                failed = checkPane(entry.window, host: entry.host, module: longPane, model: model, roundsBefore: rounds[entry.host] ?? 0) || failed
             }
-            await capturePanes(windows.map { (host: $0.host, window: $0.window) }, name: "cpu-\(range == .day ? "day" : "week")", in: directory.appending(path: "detail"))
+            await capturePanes(longWindows.map { (host: $0.host, window: $0.window) }, name: "\(longPane.rawValue)-\(range == .day ? "day" : "week")", in: directory.appending(path: "detail"))
         }
         watchdog.disarm()
         for (host, _, window) in windows {

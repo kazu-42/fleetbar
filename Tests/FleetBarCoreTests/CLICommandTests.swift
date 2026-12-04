@@ -47,6 +47,8 @@ import Testing
         #expect(CLICommand.parse(["--render-screenshots", "/tmp/shots"]) == .command(.renderScreenshots("/tmp/shots")))
         #expect(CLICommand.parse(["--check-windows", "/tmp/check"]) == .command(.checkWindows("/tmp/check", popoverOnly: false)))
         #expect(CLICommand.parse(["--check-windows", "/tmp/check", "--popover-only"]) == .command(.checkWindows("/tmp/check", popoverOnly: true)))
+        #expect(CLICommand.parse(["--check-windows", "/tmp/check", "--pane", "network"]) == .command(.checkWindows("/tmp/check", popoverOnly: false, pane: "network")))
+        #expect(CLICommand.parse(["--check-windows", "/tmp/check", "--pane=cpu"]) == .command(.checkWindows("/tmp/check", popoverOnly: false, pane: "cpu")))
     }
 
     @Test(arguments: [
@@ -59,6 +61,8 @@ import Testing
         ["--bench", "detail", "90", "--host="], ["--bench", "open", "90", "--host", "x"],
         ["--render-screenshots"], ["--render-screenshots", "a", "b"], ["--check-windows"],
         ["--check-windows", "--popover-only"], ["--check-windows", "a", "b"], ["--check-windows", "a", "--popover-only", "x"],
+        ["--check-windows", "a", "--pane"], ["--check-windows", "a", "--pane", "fans"], ["--check-windows", "a", "--pane="],
+        ["--check-windows", "a", "--popover-only", "--pane", "cpu"], ["--check-windows", "a", "--pane", "cpu", "--popover-only"],
     ])
     func mistakesAreReportedNotIgnored(arguments: [String]) {
         guard case .invalid = CLICommand.parse(arguments) else {
